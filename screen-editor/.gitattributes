@@ -1,0 +1,2 @@
+# Keep the verified source archive byte-for-byte, including mixed line endings.
+* -text

@@ -1,0 +1,17 @@
+<Project>
+  <!-- Keep the app's base TFM. Only the opt-in media reader calls these Windows APIs. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[10.0.19041.56]" />
+    <Reference Include="Microsoft.Windows.SDK.NET;WinRT.Runtime">
+      <HintPath>$(NuGetPackageRoot)/microsoft.windows.sdk.net.ref/10.0.19041.56/lib/net8.0/%(Identity).dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="SkipMusicSdkReferenceDocs" AfterTargets="ResolveAssemblyReferences"
+          Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+          Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'Microsoft.Windows.SDK.NET.xml'" />
+    </ItemGroup>
+  </Target>
+</Project>

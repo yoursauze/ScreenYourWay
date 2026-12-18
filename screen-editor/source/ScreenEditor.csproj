@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <SelfContained>true</SelfContained>
+    <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">8.0.31</RuntimeFrameworkVersion>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Version>0.3.0-rc.6</Version>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
+    <AssemblyName>ScreenEditor</AssemblyName>
+    <RootNamespace>JungleScreen</RootNamespace>
+    <ApplicationIcon>Display.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>Редактор экрана</Product>
+    <DefineConstants Condition="'$(StudioCheck)'=='true'">$(DefineConstants);STUDIO_CHECK</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <PackageReference Include="Raylib-cs" Version="8.1.0" />
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <Compile Include="../qa/Studio/StudioCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="StudioCheck.cs" />
+    <None Update="assets/presentmon/PresentMon-2.3.1-x64.exe;assets/presentmon/LICENSE.txt"
+          TargetPath="presentmon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <Resource Include="Art/*.png;Media/*.png"/>
+    <EmbeddedResource Include="Scene/Engine/*.glsl;Scene/Engine/*.frag"
+                      LogicalName="SceneEngine.LiveScenes.%(Filename)%(Extension)" />
+    <Content Include="assets/live-scenes/jungle/**" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="THIRD-PARTY-NOTICES.md;LICENSE-Lucide.txt;README.txt;MCP.md;Demo.cmd;Scenario.cmd;Demo-MCP.cmd;Triggers.cmd" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="Music/Music.props" />
+</Project>

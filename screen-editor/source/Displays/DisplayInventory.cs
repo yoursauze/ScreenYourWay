@@ -1,0 +1,45 @@
+using System.ComponentModel;
+
+namespace JungleScreen;
+
+internal sealed record DisplayInventory(List<JungleEndpoint> Panels, DisplayMonitor[] Monitors,
+    bool HostActive, List<string> Notes)
+{
+    internal static DisplayInventory Read()
+    {
+        List<JungleEndpoint> panels = [];
+        List<string> notes = [];
+        DisplayMonitor[] monitors = [];
+        foreach (var bus in new[] { WindowsDeviceInterfaces.ComPort, WindowsDeviceInterfaces.Hid })
+        {
+            try
+            {
+                foreach (var (kind, path) in PanelAccess.Present(bus))
+                {
+                    if (kind == PanelKind.Cougar)
+                        notes.Add("1D6B:0126 · возможный COUGAR. Загрузка клипов недоступна.");
+                    else if (kind == PanelKind.Numeric)
+                        notes.Add("0416:8001 · возможный MC-3. Числовой индикатор без вывода сцены.");
+                    else
+                        panels.Add(new(kind, path));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                notes.Add(bus == WindowsDeviceInterfaces.Hid ? "Поиск HID недоступен." : "Поиск COM недоступен.");
+            }
+        }
+        try { monitors = MonitorCatalog.Discover(); }
+        catch (Exception e) when (e is IOException or Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        {
+            notes.Add("Не удалось проверить маршруты Windows. Доступны только USB-дисплеи.");
+        }
+        if (panels.GroupBy(x => x.Key).Any(g => g.Count() > 1))
+        {
+            notes.Add("Неоднозначные интерфейсы USB исключены.");
+            panels = panels.GroupBy(x => x.Key).Where(g => g.Count() == 1).Select(g => g.First()).ToList();
+        }
+        bool blocked = panels.Count > 0 && PanelAccess.HostActive();
+        return new(panels, monitors, blocked, notes.Distinct().ToList());
+    }
+}
