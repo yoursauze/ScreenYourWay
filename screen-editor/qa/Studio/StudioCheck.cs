@@ -382,9 +382,39 @@ internal static class StudioCheck
         Check(process.WaitForExit(5000) && process.ExitCode == 0, "MCP · штатное завершение");
     }
 
+    private static void CheckSensorGap()
+    {
+        int reads = 0;
+        using var stop = new CancellationTokenSource();
+        var cpu = new CpuTelemetry(() => Interlocked.Increment(ref reads) switch
+        {
+            1 => new(64, "first", TimeSpan.FromSeconds(4), 4500),
+            3 => new(71, "recovered", TimeSpan.FromSeconds(4), 4600),
+            _ => new(null, "unavailable")
+        });
+        var sampling = cpu.RunAsync(stop.Token);
+        try
+        {
+            Check(SpinWait.SpinUntil(() => cpu.Current.TemperatureC == 64, 2500), "Первый замер CPU получен");
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 2, 3500), "Пропуск одного замера воспроизведён");
+            Check(SpinWait.SpinUntil(() => cpu.Current.TemperatureC == 71 || cpu.Current.TemperatureC == null, 1000)
+                && cpu.Current is { TemperatureC: 71, FrequencyMhz: 4600 } && reads == 3,
+                "Одиночный пропуск устраняется повторным замером до публикации пустого значения");
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 5 && cpu.Current.TemperatureC is null, 3500)
+                && cpu.Current.FrequencyMhz == null && cpu.Status.TemperatureSource == "unavailable",
+                "Повторный отказ скрывает температуру и частоту");
+        }
+        finally
+        {
+            stop.Cancel();
+            sampling.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        }
+    }
+
     internal static int Run(string dir)
     {
         Directory.CreateDirectory(dir);
+        CheckSensorGap();
         var doc = new StudioDocument();
         Check(StudioCatalog.Validate(doc) == null, "Обе стартовые раскладки допустимы");
         Check(StudioLayers.Keys.All(StudioCatalog.Keys.Contains) &&

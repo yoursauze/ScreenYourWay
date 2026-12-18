@@ -1,4 +1,4 @@
-Редактор экрана · 0.3.0-rc.6 · Windows x64
+Редактор экрана · 0.3.0-rc.7 · Windows x64
 
 Распакуйте архив целиком. Запустите ScreenEditor.exe рядом с папками assets
 и presentmon. Среда .NET включена. Нужен драйвер с OpenGL 3.3.
@@ -50,7 +50,7 @@ ScreenEditor.exe --allow-mcp    Разрешить локальную настр
 ScreenEditor.exe --mcp     Сервер stdio для клиента MCP.
 
 В обычном запуске профили находятся в %LOCALAPPDATA%\ScreenEditor.
-RC6 импортирует настройки из settings-v2.json или settings.json при первом
+RC7 импортирует настройки из settings-v2.json или settings.json при первом
 запуске. Сохранение идёт в settings-v3.json. Старые файлы не меняются.
 Одновременно работает один выход. Поворот и размещение сохраняются
 для каждого экрана отдельно в display-v2.json. Для подключения после

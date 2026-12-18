@@ -15,6 +15,7 @@ internal sealed class CpuTelemetry(Func<TemperatureSample>? temperatureProbe = n
     private static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaximumLoadGap = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan TemperatureInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan TemperatureRetryDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MaximumTemperatureGap = TimeSpan.FromSeconds(4);
     private const string TemperatureWaiting = "Температура: ожидание";
     private const string LoadWaiting = "Windows: ожидание";
@@ -127,9 +128,18 @@ internal sealed class CpuTelemetry(Func<TemperatureSample>? temperatureProbe = n
     private void SampleTemperature(RunState run, CancellationToken token)
     {
         using var fallback = new PawnIoTemperature();
+        TemperatureSample Probe() => temperatureProbe is null ? ReadTemperature(fallback) : temperatureProbe();
         while (!token.IsCancellationRequested)
         {
-            TemperatureSample temperature = temperatureProbe is null ? ReadTemperature(fallback) : temperatureProbe();
+            TemperatureSample temperature = Probe();
+            // A hardware poll can skip a sensor. Retry once without extending
+            // the previous sample's lifetime or publishing a transient gap.
+            if (temperature.Celsius is null && run.Temperature is { Value: not null } previous &&
+                Stopwatch.GetElapsedTime(previous.At) + TemperatureRetryDelay < previous.Lifetime)
+            {
+                if (token.WaitHandle.WaitOne(TemperatureRetryDelay)) break;
+                temperature = Probe();
+            }
             if (token.IsCancellationRequested)
                 break;
 
