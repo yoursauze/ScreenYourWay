@@ -21,6 +21,9 @@ internal static partial class StudioCheck
     static partial void CheckCorsair(string dir);
     static partial void CheckPanelExport(string dir);
     static partial void CheckExportUi(string dir);
+    static partial void CheckLocalScene(string dir);
+    static partial void CheckLiveView(string dir);
+    static partial void CheckLiveOutput(string dir);
 
     private static readonly List<string> checks = new();
     private static void Check(bool ok, string description)
@@ -1009,6 +1012,9 @@ internal static partial class StudioCheck
         CheckCorsair(dir);
         CheckPanelExport(dir);
         CheckExportUi(dir);
+        CheckLocalScene(dir);
+        CheckLiveView(dir);
+        CheckLiveOutput(dir);
         var doc = new StudioDocument();
         Check(StudioCatalog.Validate(doc) == null, "Обе стартовые раскладки допустимы");
         Check(StudioLayers.Keys.All(StudioCatalog.Keys.Contains) &&

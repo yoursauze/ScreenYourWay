@@ -12,7 +12,7 @@
     <SelfContained>true</SelfContained>
     <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">8.0.31</RuntimeFrameworkVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.3.0-rc.8.dev</Version>
+    <Version>0.3.0-rc.9.dev</Version>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <AssemblyName>ScreenEditor</AssemblyName>

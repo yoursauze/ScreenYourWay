@@ -24,7 +24,7 @@ internal partial class AtlasWindow
     private bool scanning, pollingDisplays, changing, hostActive;
     private IUsbSource? expectedSource;
     private string? outputError;
-    private bool OutputActive => monitor != null || controller.HasUsbSession || changing || exporting != null;
+    private bool OutputActive => monitor != null || live != null || controller.HasUsbSession || changing || exporting != null;
     private bool PreviewOnly => isolated || controller.IsDemo;
     private bool UsbBlocked => hostActive && selected?.Usb is JungleEndpoint;
 
@@ -57,6 +57,7 @@ internal partial class AtlasWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
+            if (closed || OutputActive) return;
             targets.Clear();
             selected = null;
             outputError = "Поиск экранов недоступен. Повторите попытку.";
@@ -112,7 +113,7 @@ internal partial class AtlasWindow
     {
         if (closed) return;
         bool usb = controller.HasUsbSession;
-        bool sending = monitor != null || usb;
+        bool sending = monitor != null || live != null || usb;
         if (expectedSource is { } lost && !usb && !changing)
         {
             expectedSource = null;
@@ -140,9 +141,11 @@ internal partial class AtlasWindow
         else if (exporting != null) (state, action) = ("Экспорт файла…", "Подождите");
         else if (scanning) (state, action) = ("Идёт поиск…", "Поиск…");
         else if (changing) (state, action) = canCancel ? ("Проверяем профиль…", "Отменить") : ("Завершаем…", "Подождите");
+        else if (live != null) (state, action) = (live.HasFrame ? live.Mode : "Ждём первый кадр…", "Остановить");
         else if (monitor != null) (state, action) = (monitor.HasFrame ? "Идёт показ" : "Ждём первый кадр…", "Остановить");
         else if (usb) (state, action) = (controller.Delivered > 0 ? "Идёт передача" : "Ждём первый кадр…", "Отключить");
         else if (recovery.Waiting) (state, action) = ("Ждём экран", "Отменить");
+        else if (liveError != null) (state, action) = ("Ошибка показа", "Выбрать экран");
         else if (UsbBlocked) (state, action) = ("USB занят", "Выбрать экран");
         else if (selected == null && displayChoice != null) (state, action) = ("Экран отключён", "Выбрать экран");
         else if (outputError != null) (state, action) = (selected == null ? "Нет подключения" : "Ошибка вывода", selected == null ? "Искать снова" : "Повторить");
@@ -150,19 +153,20 @@ internal partial class AtlasWindow
         else if (selected == null) (state, action) = (targets.Any(t => t.Usb != null) ? "Выберите экран" : "Предпросмотр", "Выбрать экран");
         else (state, action) = ("Кандидат USB", "Подключить");
 
-        Device.Text = selected?.Title ?? "Водоблок";
-        Device.ToolTip = selected?.Description;
+        Device.Text = live != null || liveError != null ? "Живой экран" : selected?.Title ?? "Водоблок";
+        Device.ToolTip = live?.Description ?? liveError ?? selected?.Description;
         Status.Text = state;
-        Status.Foreground = outputError == null && !UsbBlocked ? (sending ? Paint("#90DCB5") : Muted) : Danger;
+        Status.Foreground = liveError != null || (live == null && (outputError != null || UsbBlocked)) ?
+            Danger : sending ? Paint("#90DCB5") : Muted;
         ConnectText.Text = action;
         ConnectIcon.Source = Pic(sending || recovery.Waiting ? "CircleStop" : outputError != null ? "RefreshCw" : "Plug", dark: true);
         Connect.IsEnabled = exporting == null && controller.SceneFailure == null && !scanning && (!changing || canCancel);
         Target.IsEnabled = exporting == null && !scanning && !changing;
         AutomationProperties.SetName(Target, Device.Text + " · " + state);
         AutomationProperties.SetName(Connect, action);
-        NoticeText.Text = controller.SceneFailure?.Message ?? outputError ?? displayStore?.Error ?? "";
+        NoticeText.Text = controller.SceneFailure?.Message ?? liveError ?? outputError ?? displayStore?.Error ?? "";
         Notice.Visibility = NoticeText.Text.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
-        Target.ToolTip = usb ? controller.UsbStatus : selected?.Description ?? "Выбор экрана";
+        Target.ToolTip = live?.Description ?? liveError ?? (usb ? controller.UsbStatus : selected?.Description ?? "Выбор экрана");
     }
 
     private void ReportFailure(Exception? ex)
@@ -185,13 +189,26 @@ internal partial class AtlasWindow
     private void ShowTargets()
     {
         if (exporting != null || closed) return;
+        if (live != null) { ShowLiveSession(live); return; }
         bool fromExport = PopupBody.Children.OfType<ExportForm>().Any();
         OpenPopup("Выберите экран", 540);
         bool locked = OutputActive;
+        if (liveError != null)
+        {
+            PopupBody.Children.Add(Label(liveError, 14, Danger));
+            liveError = null;
+            UpdateOutput();
+        }
         if (PreviewOnly)
-            PopupBody.Children.Add(Paragraph("В демо доступны предпросмотр и экспорт. Поиск устройств и прямой вывод отключены."));
+            PopupBody.Children.Add(Paragraph("В демо доступны «Живой экран» и экспорт. Поиск устройств и прямой вывод отключены."));
         else if (hostActive)
             PopupBody.Children.Add(Paragraph("Запущена другая программа управления. Для USB она имеет приоритет."));
+        var startLive = MakeButton("Живой экран", OpenLiveForm);
+        startLive.Margin = new Thickness(2, 2, 2, 6);
+        startLive.Background = Sand;
+        startLive.Foreground = Rust;
+        startLive.IsEnabled = LiveBlock == null;
+        PopupBody.Children.Add(startLive);
         var export = MakeButton("Экспорт для ПО СЖО · PNG или GIF", ShowExport);
         export.Margin = new Thickness(2, 2, 2, 8);
         export.Background = Sand;
@@ -199,7 +216,7 @@ internal partial class AtlasWindow
         var reason = ExportBlock;
         export.IsEnabled = reason == null;
         PopupBody.Children.Add(export);
-        if (reason != null) PopupBody.Children.Add(Paragraph(reason));
+        if (reason != null) PopupBody.Children.Add(Paragraph(LiveBlock ?? reason));
         if (fromExport) export.Focus();
         if (!PreviewOnly && targets.Count == 0)
             PopupBody.Children.Add(Paragraph("Нет подходящих USB-дисплеев или отдельных мониторов в режиме «Расширить»."));
@@ -334,6 +351,7 @@ internal partial class AtlasWindow
             return;
         }
         EndHover();
+        if (live != null) { StopLive(live); return; }
         if (monitor != null) { monitor.Close(); return; }
         // Until the next status tick the button still means Stop, even if the worker has exited.
         if (controller.HasUsbSession || expectedSource != null)
@@ -353,6 +371,7 @@ internal partial class AtlasWindow
             UpdateOutput();
             return;
         }
+        if (liveError != null) { ShowTargets(); return; }
         if (selected == null || UsbBlocked)
         {
             if (selected == null && outputError != null && !PreviewOnly) await ScanAsync();

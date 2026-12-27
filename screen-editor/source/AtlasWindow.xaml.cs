@@ -85,6 +85,7 @@ internal partial class AtlasWindow : Window
             LayerHost.Content = null;
             frameTimer.Stop();
             hoverTimer.Stop();
+            if (live != null) StopLive(live);
             fullscreen?.Close();
             monitor?.Close();
         };
@@ -169,6 +170,7 @@ internal partial class AtlasWindow : Window
         if (!paused && (WindowState != WindowState.Minimized || fullscreen != null) &&
             PresentPreview()) Loading.Visibility = Visibility.Collapsed;
         monitor?.Tick();
+        if (live != null) TickLive(live);
         long now = Environment.TickCount64;
         if (now < nextStatus) return;
         nextStatus = now + 250;
@@ -214,8 +216,9 @@ internal partial class AtlasWindow : Window
 
     private void UpdateDemand()
     {
-        bool hidden = monitor == null && (paused || (WindowState == WindowState.Minimized && fullscreen == null));
-        previewDispatch.Enabled = !hidden && !closed;
+        bool hidden = closed || (monitor == null && live == null &&
+            (paused || (WindowState == WindowState.Minimized && fullscreen == null)));
+        previewDispatch.Enabled = !hidden;
         controller.SetPreviewMinimized(hidden);
     }
 
@@ -257,8 +260,9 @@ internal partial class AtlasWindow : Window
         if (e.Handled || (LayerHost.IsKeyboardFocusWithin && e.Key != Key.Escape)) return;
         if (e.Key == Key.Escape)
         {
-            if (Overlay.IsVisible) ClosePopup();
+            if (Overlay.Visibility == Visibility.Visible) ClosePopup();
             else if (gesture != null) CancelGesture();
+            else if (live != null) StopLive(live);
             else if (TriggersOpen) BackFromTrigger();
             else if (selectedId != null) SelectWidget(null);
             else if (LayerHost.IsVisible || ScenarioOpen) CloseLayers();
