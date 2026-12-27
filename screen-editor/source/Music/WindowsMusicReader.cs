@@ -10,15 +10,15 @@ namespace JungleScreen;
 
 internal static class WindowsMusicReader
 {
-    internal static IMusicReader Create()
+    internal static IMusicReader Create(MusicAccess access)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
             throw new PlatformNotSupportedException();
-        return new Reader();
+        return new Reader(access);
     }
 
     [SupportedOSPlatform("windows10.0.17763")]
-    private sealed class Reader : IMusicReader
+    private sealed class Reader(MusicAccess access) : IMusicReader
     {
         private readonly MusicSelection selection = new();
         private Manager? manager;
@@ -35,7 +35,7 @@ internal static class WindowsMusicReader
                 if (session != current)
                     Add(candidates, session);
 
-            var snapshot = await selection.ReadAsync(candidates, token).ConfigureAwait(false);
+            var snapshot = await selection.ReadAsync(candidates, token, access).ConfigureAwait(false);
             Observe(selection.Selected as Session);
             return snapshot;
         }
@@ -96,13 +96,13 @@ internal static class WindowsMusicReader
             if (media is null)
                 return null;
             return await BuildTrackAsync(media.Title, media.Artist, media.AlbumArtist,
-                () => media.Thumbnail, token).ConfigureAwait(false);
+                () => media.Thumbnail, token, access == MusicAccess.Artwork).ConfigureAwait(false);
         }
     }
 
     [SupportedOSPlatform("windows10.0.17763")]
     internal static async Task<MusicTrack?> BuildTrackAsync(string? title, string? artist, string? albumArtist,
-        Func<IRandomAccessStreamReference?> getThumbnail, CancellationToken token)
+        Func<IRandomAccessStreamReference?> getThumbnail, CancellationToken token, bool artwork = true)
     {
         token.ThrowIfCancellationRequested();
         title = MusicTrack.Clean(title);
@@ -115,7 +115,7 @@ internal static class WindowsMusicReader
         MusicCover? cover = null;
         try
         {
-            if (getThumbnail() is { } thumbnail)
+            if (artwork && getThumbnail() is { } thumbnail)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));

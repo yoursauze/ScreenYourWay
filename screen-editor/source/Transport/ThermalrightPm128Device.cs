@@ -12,15 +12,15 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     private const int InputReportLength = Protocol.InputReportSize;
     private const int OutputReportLength = Protocol.ReportSize;
     private const int HidStatusSuccess = 0x00110000;
-    private readonly Stream stream;
+    private readonly HidSession io;
     private readonly Protocol.Panel panel;
     private readonly TimeProvider clock;
 
-    internal ThermalrightPm128Device(Stream stream) : this(stream, Protocol.Pm128, TimeProvider.System) { }
+    internal ThermalrightPm128Device(Stream stream) : this(new HidSession(stream), Protocol.Pm128, TimeProvider.System) { }
 
-    private ThermalrightPm128Device(Stream stream, Protocol.Panel panel, TimeProvider clock)
+    private ThermalrightPm128Device(HidSession io, Protocol.Panel panel, TimeProvider clock)
     {
-        this.stream = stream;
+        this.io = io;
         this.panel = panel;
         this.clock = clock;
     }
@@ -52,21 +52,22 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     internal static async Task<ThermalrightPm128Device> StartAsync(Stream opened, HidInfo info,
         CancellationToken cancellationToken, TimeProvider? clock = null, TimeSpan? listenTimeout = null)
     {
+        var io = new HidSession(opened);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (info.Vendor != 0x0416 || info.Product != 0x5302 || !SupportsReports(info.Input, info.Output))
                 throw new NotSupportedException("Профиль HID Thermalright не соответствует 0416:5302, 37/513.");
 
-            var verified = await ReadProfileAsync(opened, true, listenTimeout ?? TimeSpan.FromSeconds(3),
+            var verified = await io.ReadProfileAsync(true, listenTimeout ?? TimeSpan.FromSeconds(3),
                 cancellationToken).ConfigureAwait(false);
             if (verified == null)
             {
                 using var exchange = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var reply = ReadProfileAsync(opened, false, TimeSpan.FromSeconds(4), exchange.Token);
+                var reply = io.ReadProfileAsync(false, TimeSpan.FromSeconds(4), exchange.Token);
                 try
                 {
-                    await WriteReportsAsync(opened, Protocol.CreateHandshakeReport(),
+                    await io.WriteAsync(token => WriteReportsAsync(opened, Protocol.CreateHandshakeReport(), token),
                         TimeSpan.FromSeconds(2), exchange.Token).ConfigureAwait(false);
                 }
                 catch
@@ -81,11 +82,11 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
             cancellationToken.ThrowIfCancellationRequested();
             if (verified == null)
                 throw new TimeoutException("Thermalright HID не ответил на запрос модели. Проверьте подключение и закройте другие программы управления экраном.");
-            return new ThermalrightPm128Device(opened, verified, clock ?? TimeProvider.System);
+            return new ThermalrightPm128Device(io, verified, clock ?? TimeProvider.System);
         }
         catch
         {
-            opened.Dispose();
+            io.Dispose();
             throw;
         }
     }
@@ -105,19 +106,35 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     public async Task SendAsync(byte[] jpeg, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(io.Closed, this);
         JpegFrame.Validate(jpeg, Profile);
+        try
+        {
+            await io.WriteAsync(token => WriteFrameAsync(jpeg, token),
+                TimeSpan.FromSeconds(panel.KeepAlive ? 4 : 10), cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // A partial frame cannot be followed by a retry or a keep-alive.
+            Dispose();
+            throw;
+        }
+        if (panel.KeepAlive)
+        {
+            lastJpeg = jpeg;
+            sentAt = clock.GetTimestamp();
+        }
+    }
+
+    // The actual write owns the rental, even if SendAsync stops waiting for it.
+    private async Task WriteFrameAsync(byte[] jpeg, CancellationToken cancellationToken)
+    {
         int length = Protocol.PackedLength(panel.PayloadLength(jpeg.Length));
         byte[] reports = ArrayPool<byte>.Shared.Rent(length);
         try
         {
             Protocol.PackValidatedJpeg(jpeg, reports.AsSpan(0, length), panel, cancellationToken);
-            await WriteReportsAsync(stream, reports.AsMemory(0, length),
-                TimeSpan.FromSeconds(panel.KeepAlive ? 4 : 10), cancellationToken).ConfigureAwait(false);
-            if (panel.KeepAlive)
-            {
-                lastJpeg = jpeg;
-                sentAt = clock.GetTimestamp();
-            }
+            await WriteReportsAsync(io.Stream, reports.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -128,7 +145,7 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     public void Dispose()
     {
         lastJpeg = null;
-        stream.Dispose();
+        io.Dispose();
     }
 
     internal static bool SupportsReports(int input, int output) =>
@@ -173,53 +190,109 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
         }
     }
 
-    internal static async Task<bool> ReadIdentityAsync(Stream input, bool unsolicited, TimeSpan timeout,
-        CancellationToken cancellationToken) => Protocol.IsPm128(
-            await ReadProfileAsync(input, unsolicited, timeout, cancellationToken).ConfigureAwait(false));
-
-    private static async Task<Protocol.Panel?> ReadProfileAsync(Stream input, bool unsolicited, TimeSpan timeout,
-        CancellationToken cancellationToken)
+    // There is at most one reader and one writer (both during the handshake).
+    // Keep exclusive ownership until the driver releases both buffers. A late
+    // completion has no path back to the controller or a replacement session.
+    private sealed class HidSession(Stream stream, bool leaveOpen = false) : IDisposable
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
-        var report = new byte[InputReportLength];
-        try
+        internal Stream Stream => stream;
+        private Task reader = Task.CompletedTask;
+        private Task writer = Task.CompletedTask;
+        private int closed;
+        internal bool Closed => Volatile.Read(ref closed) != 0;
+
+        internal async Task<Protocol.Panel?> ReadProfileAsync(bool unsolicited, TimeSpan timeout,
+            CancellationToken cancellationToken)
         {
-            while (true)
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
+            var reading = ReadReportsAsync(stream, unsolicited, deadline.Token);
+            reader = reading;
+            try
             {
-                deadline.Token.ThrowIfCancellationRequested();
-                int length = await input.ReadAsync(report.AsMemory(), deadline.Token).ConfigureAwait(false);
-                deadline.Token.ThrowIfCancellationRequested();
-                if (length == 0)
-                    throw new IOException("Чтение HID экрана Thermalright прервано.");
-                if (Protocol.ParseIdentity(report.AsSpan(0, length), unsolicited) is { } panel)
-                    return panel;
+                return await reading.WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                // A normal overlapped read can settle just after cancellation.
+                // Only a settled read permits the active query on this HID.
+                if (!reading.IsCompleted)
+                    await Task.WhenAny(reading, Task.Delay(150)).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!reading.IsCompleted)
+                    throw new TimeoutException("Thermalright HID не завершил чтение после отмены.");
+                if (reading.IsFaulted) return await reading.ConfigureAwait(false);
+                return null;
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+
+        internal async Task WriteAsync(Func<CancellationToken, Task> write, TimeSpan timeout,
+            CancellationToken cancellationToken)
         {
-            return null;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
+            writer = write(deadline.Token);
+            try
+            {
+                await writer.WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException("Истекло время записи кадра Thermalright HID.", error);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref closed, 1) != 0) return;
+            if (reader.IsCompletedSuccessfully && writer.IsCompletedSuccessfully)
+            {
+                if (!leaveOpen) stream.Dispose();
+            }
+            else _ = CloseAfterIoAsync();
+        }
+
+        private async Task CloseAfterIoAsync()
+        {
+            try { await Task.WhenAll(reader, writer).ConfigureAwait(false); }
+            catch (Exception) { } // The caller already received cancellation or a timeout.
+            if (leaveOpen) return;
+            try { stream.Dispose(); }
+            catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
         }
     }
 
-    private static async Task WriteReportsAsync(Stream output, ReadOnlyMemory<byte> reports, TimeSpan timeout,
+    internal static async Task<bool> ReadIdentityAsync(Stream input, bool unsolicited, TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
-        try
+        using var probe = new HidSession(input, leaveOpen: true);
+        return Protocol.IsPm128(await probe.ReadProfileAsync(unsolicited, timeout, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static async Task<Protocol.Panel?> ReadReportsAsync(Stream input, bool unsolicited,
+        CancellationToken cancellationToken)
+    {
+        var report = new byte[InputReportLength];
+        while (true)
         {
-            for (int offset = 0; offset < reports.Length; offset += OutputReportLength)
-            {
-                deadline.Token.ThrowIfCancellationRequested();
-                await output.WriteAsync(reports.Slice(offset, OutputReportLength), deadline.Token).ConfigureAwait(false);
-            }
-            deadline.Token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            int length = await input.ReadAsync(report.AsMemory(), cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (length == 0)
+                throw new IOException("Чтение HID экрана Thermalright прервано.");
+            if (Protocol.ParseIdentity(report.AsSpan(0, length), unsolicited) is { } panel)
+                return panel;
         }
-        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+    }
+
+    private static async Task WriteReportsAsync(Stream output, ReadOnlyMemory<byte> reports, CancellationToken token)
+    {
+        for (int offset = 0; offset < reports.Length; offset += OutputReportLength)
         {
-            throw new TimeoutException("Истекло время записи кадра Thermalright HID.", error);
+            token.ThrowIfCancellationRequested();
+            await output.WriteAsync(reports.Slice(offset, OutputReportLength), token).ConfigureAwait(false);
         }
+        token.ThrowIfCancellationRequested();
     }
 
     [StructLayout(LayoutKind.Sequential)]

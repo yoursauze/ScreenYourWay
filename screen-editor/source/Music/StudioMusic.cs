@@ -10,11 +10,11 @@ internal sealed class StudioMusic : IDisposable
     private MusicSnapshot? sample;
     private MusicFeed? feed;
     private Task stopped = Task.CompletedTask;
-    private bool enabled;
+    private MusicAccess access;
     private bool disposed;
 
     internal StudioMusic(bool demo) => this.demo = demo;
-    internal bool Playing => enabled && (sample ?? feed?.Latest)?.Status == MusicStatus.Playing;
+    internal bool Playing => (sample ?? feed?.Latest)?.Status == MusicStatus.Playing;
 
     // WPF resource lookup also works before Application.Run (the --capture path).
     private static readonly Lazy<MusicCover> DemoCover = new(() =>
@@ -37,34 +37,46 @@ internal sealed class StudioMusic : IDisposable
         return new MusicCover(pixels);
     });
 
-    internal void SetEnabled(bool enabled)
-    {
-        if (disposed || this.enabled == enabled)
-            return;
+    internal void SetEnabled(bool enabled) => SetAccess(enabled ? MusicAccess.Artwork : MusicAccess.Off);
 
-        this.enabled = enabled;
-        if (!enabled)
+    internal static MusicAccess Required(bool trigger, StudioWidget[] widgets)
+    {
+        var level = trigger ? MusicAccess.Playback : MusicAccess.Off;
+        foreach (var widget in widgets)
         {
-            if (feed is not null)
-                stopped = feed.StopAsync();
-            feed = null;
-            sample = null;
-            painter.Clear();
+            if (widget.Kind != "music" || widget.Opacity == 0) continue;
+            if (widget.ShowCover) return MusicAccess.Artwork;
+            level = MusicAccess.Text;
         }
-        else if (demo)
+        return level;
+    }
+
+    internal void SetAccess(MusicAccess next)
+    {
+        if (disposed || access == next) return;
+        // Carry only the playback bit across reader changes. Otherwise a trigger
+        // that adds a music widget can repeatedly switch itself off and on.
+        bool playing = Playing;
+        if (feed is not null) stopped = feed.StopAsync();
+        feed = null;
+        sample = null;
+        painter.Clear();
+        access = next;
+        if (next == MusicAccess.Off) return;
+        if (demo)
         {
             sample = new(MusicStatus.Playing, new MusicTrack("Afterglow", "Nola", DemoCover.Value),
                 new MusicTimeline(81, 214, 1, Stopwatch.GetTimestamp()));
         }
         else
         {
-            feed = new MusicFeed(stopped, WindowsMusicReader.Create);
+            feed = new MusicFeed(stopped, () => WindowsMusicReader.Create(next), playing);
         }
     }
 
     internal void Draw(Bitmap frame, Rectangle bounds, bool showCover = true)
     {
-        if (enabled)
+        if (access >= MusicAccess.Text)
             painter.Draw(frame, bounds, sample ?? feed!.Latest, demo, showCover);
     }
 
@@ -89,8 +101,9 @@ internal sealed class MusicFeed
     private MusicSnapshot latest = MusicSnapshot.Empty;
     internal MusicSnapshot Latest => Volatile.Read(ref latest);
 
-    internal MusicFeed(Task previous, Func<IMusicReader> create)
+    internal MusicFeed(Task previous, Func<IMusicReader> create, bool playing = false)
     {
+        if (playing) latest = new(MusicStatus.Playing);
         worker = Task.Run(async () =>
         {
             await previous.ConfigureAwait(false);

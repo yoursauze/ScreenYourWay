@@ -4,13 +4,21 @@ using System.Drawing.Imaging;
 
 namespace JungleScreen;
 
+internal sealed partial class JungleController
+{
+    internal Bitmap? TakeLiveFrame(DisplayProfile profile, LocalScene? server) =>
+        scene.TakePanelFrame(profile, Options, server);
+}
+
 // Windows keeps one active request between ticks. USB requests one frame at a time.
 // All widget providers remain on the renderer thread and use the scene's sample.
 internal sealed partial class JungleSceneService
 {
-    private sealed record PanelRequest(DisplayProfile Profile, SceneOptions Options)
+    private sealed record PanelRequest(DisplayProfile Profile, SceneOptions Options, LocalScene? Server)
     {
         internal bool Continuous { get; } = Profile.Name == "Windows" && AdaptiveCanvas.Supports(Profile);
+        // Only the renderer touches the cache. Dropping the request releases its layout.
+        internal AdaptiveCanvas.LayoutCache? Cache { get; } = Profile.Name == "Windows" ? new() : null;
     }
 
     private sealed record PanelFrame(Bitmap Image, StudioLayout Layout, long Epoch);
@@ -32,14 +40,14 @@ internal sealed partial class JungleSceneService
         !Volatile.Read(ref paused) && epoch == Volatile.Read(ref pauseEpoch) &&
         ReferenceEquals(controller.Layout, layout) && ReferenceEquals(settings(), options);
 
-    internal Bitmap? TakePanelFrame(DisplayProfile profile, SceneOptions options)
+    internal Bitmap? TakePanelFrame(DisplayProfile profile, SceneOptions options, LocalScene? server = null)
     {
         lock (frameGate)
         {
-            if (request?.Profile != profile || !ReferenceEquals(request.Options, options))
+            if (request?.Profile != profile || request.Server != server || !ReferenceEquals(request.Options, options))
             {
                 ClearPanel();
-                request = new(profile, options);
+                request = new(profile, options, server);
                 return null;
             }
             PromotePanel();
@@ -77,8 +85,9 @@ internal sealed partial class JungleSceneService
             PromotePanel();
             target = request;
         }
+        if (target.Server is { ReadyForFrame: false }) return;
         var image = AdaptiveCanvas.Compose(background, target.Profile, options.Rotation, selected.Widgets,
-            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game));
+            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game), target.Cache);
         FinishPanel(target, new(image, selected, epoch));
     }
 
@@ -169,15 +178,37 @@ internal static class AdaptiveCanvas
         !(profile.NativeSize == JungleSceneService.NativeSize &&
             profile.Name is "Flow" or "Jungle Pro Flow 360" or "Jungle Leopard Pro Flow 360");
 
+    internal sealed class LayoutCache
+    {
+        private StudioWidget[]? previous;
+        private UniversalLayout? layout;
+        private Size lastSize;
+        private bool lastRound;
+
+        internal UniversalLayout Get(Size size, bool round, StudioWidget[] widgets)
+        {
+            // Published documents replace the widget array on edits. Signal values
+            // and animated pixels change every frame without moving the tiles.
+            if (layout == null || previous != widgets || size != lastSize || round != lastRound)
+            {
+                layout = new UniversalLayout(size, round, widgets);
+                previous = widgets;
+                lastSize = size;
+                lastRound = round;
+            }
+            return layout;
+        }
+    }
+
     internal static Bitmap Compose(Bitmap background, DisplayProfile profile, int globalRotation,
-        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw)
+        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw, LayoutCache? cache = null)
     {
         // Windows already supplies an oriented, bounded output size. The USB
         // installation setting must not turn a monitor upside down.
         int angle = ((profile.Choice?.Rotation ?? 0) + (profile.Name == "Windows" ? 0 : globalRotation)) % 360;
         var size = profile.NativeSize;
         if (angle is 90 or 270) size = new Size(size.Height, size.Width);
-        var layout = new UniversalLayout(size, profile.IsRound, widgets);
+        var layout = cache?.Get(size, profile.IsRound, widgets) ?? new UniversalLayout(size, profile.IsRound, widgets);
         var image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
         try
         {
@@ -207,6 +238,8 @@ internal static class AdaptiveCanvas
 
     private static void DrawBackground(Bitmap image, Bitmap background, UniversalLayout layout)
     {
+        if (layout.Scene == new Rectangle(Point.Empty, image.Size) &&
+            SceneUpscale.TryDraw(image, background, layout.Source)) return;
         using var g = Graphics.FromImage(image);
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;

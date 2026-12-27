@@ -27,6 +27,9 @@ internal partial class AtlasWindow
     private bool OutputActive => monitor != null || live != null || controller.HasUsbSession || changing || exporting != null;
     private bool PreviewOnly => isolated || controller.IsDemo;
     private bool UsbBlocked => hostActive && selected?.Usb is JungleEndpoint;
+    private string? DisplayNotice => displayStore is { ReadFailed: true } store
+        ? store.Error + " Выбор не сохраняется. Нажмите «Обновить список»."
+        : displayStore?.Error;
 
     private async Task ScanAsync(bool initial = false, bool passive = false)
     {
@@ -41,11 +44,7 @@ internal partial class AtlasWindow
         }
         try
         {
-            if (initial && displayStore == null)
-            {
-                displayStore = DisplayStore.Local();
-                displayChoice = displayStore.Load();
-            }
+            if (!passive) LoadDisplayChoice(initial);
             var inventory = await Task.Run(DisplayInventory.Read);
             if (closed || OutputActive) return;
             ApplyInventory(inventory);
@@ -98,6 +97,21 @@ internal partial class AtlasWindow
         if (remembered == null) return available.Count == 1 ? available[0] : null;
         var matches = available.Where(t => t.Key == remembered.Key).Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private void LoadDisplayChoice(bool initial = false)
+    {
+        if (initial && displayStore == null) displayStore = DisplayStore.Local();
+        else if (displayStore?.ReadFailed != true) return;
+        var saved = displayStore.Load();
+        if (!displayStore.ReadFailed) displayChoice = saved;
+    }
+
+    private void RememberTarget(string key)
+    {
+        // Retry before resolving the key so a temporary default cannot replace its saved format.
+        LoadDisplayChoice();
+        Remember(CurrentChoice(key));
     }
 
     private void Remember(DisplayChoice? choice)
@@ -164,7 +178,7 @@ internal partial class AtlasWindow
         Target.IsEnabled = exporting == null && !scanning && !changing;
         AutomationProperties.SetName(Target, Device.Text + " · " + state);
         AutomationProperties.SetName(Connect, action);
-        NoticeText.Text = controller.SceneFailure?.Message ?? liveError ?? outputError ?? displayStore?.Error ?? "";
+        NoticeText.Text = controller.SceneFailure?.Message ?? liveError ?? outputError ?? DisplayNotice ?? "";
         Notice.Visibility = NoticeText.Text.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
         Target.ToolTip = live?.Description ?? liveError ?? (usb ? controller.UsbStatus : selected?.Description ?? "Выбор экрана");
     }
@@ -220,7 +234,7 @@ internal partial class AtlasWindow
         if (fromExport) export.Focus();
         if (!PreviewOnly && targets.Count == 0)
             PopupBody.Children.Add(Paragraph("Нет подходящих USB-дисплеев или отдельных мониторов в режиме «Расширить»."));
-        if (selected == null && displayChoice != null)
+        if (selected == null && displayChoice != null && displayStore?.Error == null)
             PopupBody.Children.Add(Paragraph("Сохранённый экран отсутствует. Другой экран автоматически не используется."));
         foreach (var target in targets)
         {
@@ -245,7 +259,7 @@ internal partial class AtlasWindow
                 if (OutputActive) return;
                 recovery.Stop();
                 selected = target;
-                if (target.Key is { } key) Remember(CurrentChoice(key));
+                if (target.Key is { } key) RememberTarget(key);
                 outputError = null;
                 ClosePopup();
                 UpdateOutput();
@@ -274,7 +288,7 @@ internal partial class AtlasWindow
         foreach (var note in displayNotes) PopupBody.Children.Add(Paragraph(note));
         if (!PreviewOnly)
             PopupBody.Children.Add(Paragraph(locked ? "Остановите вывод, чтобы выбрать другой экран." :
-                "Выбор запоминается. Запустите вывод кнопкой в шапке. Основной монитор и дубликаты исключены."));
+                DisplayNotice ?? "Выбор запоминается. Запустите вывод кнопкой в шапке. Основной монитор и дубликаты исключены."));
         var tools = new UniformGrid { Rows = 1, Columns = 2 };
         var settings = MakeButton("Параметры USB", ShowAdvanced);
         var scan = MakeButton("Обновить список", async () =>
@@ -289,7 +303,7 @@ internal partial class AtlasWindow
         tools.Children.Add(settings);
         tools.Children.Add(scan);
         PopupBody.Children.Add(tools);
-        if (displayChoice != null && !locked)
+        if (displayChoice != null && !locked && displayStore?.ReadFailed != true)
         {
             var forget = MakeButton("Забыть экран", () =>
             {
@@ -380,7 +394,7 @@ internal partial class AtlasWindow
         }
         if (PreviewOnly && (selected.Desktop != null || selected.Usb is JungleEndpoint)) return;
         outputError = null;
-        if (selected.Key is { } key) Remember(CurrentChoice(key));
+        if (selected.Key is { } key) RememberTarget(key);
         if (selected.Desktop is { } display)
         {
             ScreenView? view = null;

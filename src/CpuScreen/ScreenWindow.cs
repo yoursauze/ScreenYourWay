@@ -22,14 +22,11 @@ internal sealed class ScreenWindow : Form
     private readonly Label status = CreateLabel("Поиск дисплеев…", 10, InkColor);
     private readonly TableLayoutPanel layout = new();
     private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 500 };
-    private CancellationTokenSource? panelLifetime;
-    private PanelOutput? panelOutput;
-    private Task? panelTask;
+    private readonly DisplayOperations displays;
     private Task? telemetryTask;
     private Rectangle previousBounds;
     private FormWindowState previousState;
     private bool isFullScreen;
-    private bool closing;
     private bool closeReady;
 
     public ScreenWindow()
@@ -46,15 +43,23 @@ internal sealed class ScreenWindow : Form
 
         canvas.Items.AddRange([ScreenCanvas.Wide, ScreenCanvas.Portrait, ScreenCanvas.Square, ScreenCanvas.Circular]);
         canvas.SelectedIndex = 0;
-        output.Enabled = false;
+        displays = new DisplayOperations(lifetime.Token, text =>
+        {
+            status.Text = text;
+            UpdateDeviceControls();
+        });
+        UpdateDeviceControls();
         canvas.SelectedIndexChanged += (_, _) => preview.Canvas = (ScreenCanvas)canvas.SelectedItem!;
-        devices.SelectedIndexChanged += (_, _) => output.Enabled = devices.SelectedItem is DisplayEndpoint;
+        devices.SelectedIndexChanged += (_, _) => UpdateDeviceControls();
         scan.Click += async (_, _) => await ScanAsync();
-        output.Click += async (_, _) => await ToggleOutputAsync();
+        output.Click += async (_, _) => await displays.ToggleOutputAsync(devices.SelectedItem as DisplayEndpoint,
+            (sender, endpoint, token) => StartOutput(sender, endpoint, telemetry, token));
         fullScreen.Click += (_, _) => ToggleFullScreen();
         statusTimer.Tick += (_, _) => UpdateStatus();
         Shown += async (_, _) =>
         {
+            if (lifetime.IsCancellationRequested)
+                return;
             telemetryTask = telemetry.RunAsync(lifetime.Token);
             preview.SetAnimating(true);
             statusTimer.Start();
@@ -62,7 +67,7 @@ internal sealed class ScreenWindow : Form
         };
         Resize += (_, _) =>
         {
-            if (IsHandleCreated && !closing)
+            if (IsHandleCreated && !lifetime.IsCancellationRequested)
                 preview.SetAnimating(WindowState != FormWindowState.Minimized);
             var textWidth = Math.Max(1, ClientSize.Width - layout.Padding.Horizontal);
             status.MaximumSize = diagnostic.MaximumSize = new Size(textWidth, 0);
@@ -101,88 +106,34 @@ internal sealed class ScreenWindow : Form
         Controls.Add(layout);
     }
 
-    private async Task ScanAsync()
+    // A worker stuck opening a device must not retain the form.
+    private static Task StartOutput(PanelOutput sender, DisplayEndpoint endpoint, CpuTelemetry source,
+        CancellationToken token) => Task.Run(() => sender.RunAsync(endpoint, source, token), token);
+
+    private void UpdateDeviceControls()
     {
-        scan.Enabled = false;
-        output.Enabled = false;
-        try
+        scan.Enabled = displays.CanScan;
+        devices.Enabled = displays.CanScan && devices.Items.Count > 0;
+        output.Text = displays.Output is null ? "Подключить" : "Отключить";
+        output.Enabled = displays.CanToggle(devices.SelectedItem as DisplayEndpoint);
+    }
+
+    private Task ScanAsync() => displays.ScanAsync(
+        () => Task.Run(DisplayDevices.Discover, lifetime.Token),
+        endpoints =>
         {
-            status.Text = "Поиск дисплеев…";
-            var endpoints = await Task.Run(DisplayDevices.Discover);
-            if (closing)
-                return;
             devices.Items.Clear();
             foreach (var endpoint in endpoints)
                 devices.Items.Add(endpoint);
             if (devices.Items.Count > 0)
                 devices.SelectedIndex = 0;
-            var count = endpoints.Count;
-            status.Text = count > 0 ? "Экран найден. Освободите его от другой программы перед подключением." : "USB-экран не найден · работает предпросмотр";
-        }
-        catch (Exception error)
-        {
-            if (!closing)
-                status.Text = $"Поиск USB: {error.Message}";
-        }
-        finally
-        {
-            if (!closing)
-            {
-                scan.Enabled = true;
-                output.Enabled = devices.SelectedItem is DisplayEndpoint;
-            }
-        }
-    }
-
-    private async Task ToggleOutputAsync()
-    {
-        if (panelLifetime is not null)
-        {
-            output.Enabled = false;
-            panelLifetime.Cancel();
-            return;
-        }
-
-        if (devices.SelectedItem is not DisplayEndpoint endpoint)
-            return;
-
-        using var session = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        panelLifetime = session;
-        var sender = new PanelOutput();
-        panelOutput = sender;
-        scan.Enabled = devices.Enabled = false;
-        output.Text = "Отключить";
-        status.Text = "Подключение…";
-
-        try
-        {
-            panelTask = Task.Run(() => sender.RunAsync(endpoint, telemetry, session.Token));
-            await panelTask;
-            if (!closing)
-                status.Text = "Вывод на USB остановлен";
-        }
-        catch (Exception error)
-        {
-            if (!closing)
-                status.Text = $"USB: {error.Message}";
-        }
-        finally
-        {
-            panelOutput = null;
-            panelLifetime = null;
-            panelTask = null;
-            if (!closing)
-            {
-                scan.Enabled = devices.Enabled = output.Enabled = true;
-                output.Text = "Подключить";
-            }
-        }
-    }
+        });
 
     private void UpdateStatus()
     {
+        displays.CheckStoppedOutput();
         preview.Reading = telemetry.Current;
-        if (panelOutput?.Status is { } info)
+        if (displays.CanStop && displays.Output?.Status is { } info)
         {
             var firmware = info.Firmware is { Length: > 0 } ? $" · {info.Firmware}" : string.Empty;
             status.Text = info.Sent + info.TooLarge == 0 ? "Подключение…" :
@@ -227,16 +178,18 @@ internal sealed class ScreenWindow : Form
             return;
 
         e.Cancel = true;
-        if (closing)
+        if (lifetime.IsCancellationRequested)
             return;
 
-        closing = true;
         preview.SetAnimating(false);
         statusTimer.Stop();
-        lifetime.Cancel();
+        // OutputTask waits for disposal only up to the session's stop deadline.
+        try { lifetime.Cancel(); }
+        catch (AggregateException error) { Trace.TraceError(error.GetBaseException().GetType().Name); }
+        UpdateDeviceControls();
         try
         {
-            await Task.WhenAll(panelTask ?? Task.CompletedTask, CpuTelemetry.WaitForStopAsync(telemetryTask ?? Task.CompletedTask));
+            await Task.WhenAll(displays.OutputTask, CpuTelemetry.WaitForStopAsync(telemetryTask ?? Task.CompletedTask));
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error) { Trace.TraceError(error.GetType().Name); }
@@ -301,5 +254,145 @@ internal sealed class ScreenWindow : Form
         };
         button.FlatAppearance.BorderColor = EdgeColor;
         return button;
+    }
+}
+
+// State transitions run on the window's UI thread. Only discovery and output run on workers.
+internal sealed class DisplayOperations(CancellationToken lifetime, Action<string> update)
+{
+    private bool scanning;
+    private OutputSession? session;
+    internal PanelOutput? Output { get; private set; }
+    internal Task OutputTask { get; private set; } = Task.CompletedTask;
+    internal Task? PendingRelease { get; private set; }
+
+    internal bool CanScan => !lifetime.IsCancellationRequested && !scanning && session is null && PendingRelease is null;
+    internal bool CanStop => !lifetime.IsCancellationRequested && session is { Stop.IsCancellationRequested: false };
+    internal bool CanToggle(DisplayEndpoint? selected) => CanStop || (CanScan && selected is not null);
+
+    // Only the live window polls a quarantined worker. No late continuation needs its UI context.
+    internal void CheckStoppedOutput()
+    {
+        if (lifetime.IsCancellationRequested || PendingRelease is not { IsCompleted: true })
+            return;
+
+        PendingRelease = null;
+        update("Вывод на USB остановлен");
+    }
+
+    internal async Task ScanAsync(Func<Task<IReadOnlyList<DisplayEndpoint>>> discover,
+        Action<IReadOnlyList<DisplayEndpoint>> setDevices)
+    {
+        if (!CanScan)
+            return;
+
+        scanning = true;
+        string message;
+        try
+        {
+            update("Поиск дисплеев…");
+            setDevices([]);
+            var endpoints = await discover();
+            if (lifetime.IsCancellationRequested || session is not null)
+                return;
+
+            setDevices(endpoints);
+            message = endpoints.Count > 0 ? "Экран найден. Освободите его от другой программы перед подключением."
+                : "USB-экран не найден · работает предпросмотр";
+        }
+        catch (Exception error)
+        {
+            message = $"Поиск USB: {error.Message}";
+        }
+        finally
+        {
+            scanning = false;
+        }
+        if (CanScan)
+            update(message);
+    }
+
+    internal Task ToggleOutputAsync(DisplayEndpoint? selected,
+        Func<PanelOutput, DisplayEndpoint, CancellationToken, Task> run)
+    {
+        if (session is { } current)
+            return CanStop ? StopAsync(current) : Task.CompletedTask;
+        if (!CanScan || selected is null)
+            return Task.CompletedTask;
+
+        return OutputTask = RunOutputAsync(selected, run);
+    }
+
+    private async Task StopAsync(OutputSession current)
+    {
+        var limit = current.Deadline.Token;
+        current.Cancel();
+        if (session == current && !lifetime.IsCancellationRequested)
+            update("Отключение…");
+        try { await current.Callbacks.WaitAsync(limit); }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (session == current && !lifetime.IsCancellationRequested)
+                update($"USB: {error.GetBaseException().Message}");
+        }
+    }
+
+    private async Task RunOutputAsync(DisplayEndpoint selected, Func<PanelOutput, DisplayEndpoint, CancellationToken, Task> run)
+    {
+        var active = new OutputSession();
+        using var deadline = active.Deadline;
+        session = active;
+        Output = new PanelOutput();
+        Task worker = Task.CompletedTask;
+        string message = "Вывод на USB остановлен";
+        try
+        {
+            using var closing = lifetime.Register(active.Cancel);
+            update("Подключение…");
+            worker = run(Output, selected, active.Stop.Token);
+            await worker.WaitAsync(deadline.Token);
+        }
+        catch (OperationCanceledException) when (active.Stop.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            message = $"USB: {error.Message}";
+        }
+
+        var release = active.ReleaseAsync(worker);
+        try { await release.WaitAsync(deadline.Token); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            // A native call can stall even before the HID session starts. Keep the output slot reserved.
+            PendingRelease = release;
+            message = "USB: устройство не завершило отключение. Повторное подключение пока недоступно.";
+        }
+        Output = null;
+        session = null;
+        if (!lifetime.IsCancellationRequested)
+            update(message);
+    }
+
+    private sealed class OutputSession
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly CancellationTokenSource Deadline = new();
+        internal Task Callbacks { get; private set; } = Task.CompletedTask;
+
+        internal void Cancel()
+        {
+            if (Stop.IsCancellationRequested)
+                return;
+            Deadline.CancelAfter(TimeSpan.FromSeconds(2));
+            Callbacks = Stop.CancelAsync();
+        }
+
+        internal async Task ReleaseAsync(Task worker)
+        {
+            try { await Task.WhenAll(worker, Callbacks).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (Stop.IsCancellationRequested) { }
+            catch (Exception error) { Trace.TraceError(error.GetBaseException().GetType().Name); }
+            finally { Stop.Dispose(); }
+        }
     }
 }

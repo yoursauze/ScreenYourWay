@@ -27,30 +27,49 @@ internal sealed class LocalScene : IDisposable
         </style>
         <body><img alt="">
         <script>
-          const picture = document.querySelector('img');
+          let picture = document.querySelector('img');
+          const retryMs = [500, 500, 500, 1000, 2000, 4000];
+          const timeoutMs = 500;
           let errors = 0;
           async function refresh() {
             const start = performance.now();
+            const controller = new AbortController();
+            let timer, url, candidate;
+            // One deadline for the whole frame. Only refresh can publish or schedule a retry.
+            const deadline = new Promise((_, reject) => { timer = setTimeout(reject, timeoutMs); });
+            async function withinDeadline(operation) {
+              const value = await Promise.race([operation, deadline]);
+              // A completion can run before an overdue timer when the page resumes.
+              if (performance.now() - start >= timeoutMs) throw new Error();
+              return value;
+            }
             try {
-              const response = await fetch('frame.jpg', {cache:'no-store', credentials:'omit', redirect:'error'});
+              const response = await withinDeadline(fetch('frame.jpg', {
+                cache:'no-store', credentials:'omit', redirect:'error', signal:controller.signal
+              }));
               if (!response.ok) throw new Error();
               if (response.status === 200) {
-                const url = URL.createObjectURL(await response.blob());
-                try {
-                  picture.src = url;
-                  await picture.decode();
-                } finally {
-                  URL.revokeObjectURL(url);
-                }
+                url = URL.createObjectURL(await withinDeadline(response.blob()));
+                candidate = new Image();
+                candidate.alt = '';
+                candidate.src = url;
+                await withinDeadline(candidate.decode());
+                picture.replaceWith(candidate);
+                picture = candidate;
+              } else {
+                picture.removeAttribute('src');
               }
               errors = 0;
             } catch {
-              if (++errors >= 4) {
-                picture.removeAttribute('src');
-                return;
-              }
+              picture.removeAttribute('src');
+              controller.abort();
+              if (candidate) candidate.removeAttribute('src');
+              errors = Math.min(errors + 1, retryMs.length);
+            } finally {
+              clearTimeout(timer);
+              if (url) URL.revokeObjectURL(url);
             }
-            setTimeout(refresh, errors ? 500 : Math.max(0, {{PollIntervalMs}} - (performance.now() - start)));
+            setTimeout(refresh, errors ? retryMs[errors - 1] : Math.max(0, {{PollIntervalMs}} - (performance.now() - start)));
           }
           refresh();
         </script>
@@ -71,6 +90,7 @@ internal sealed class LocalScene : IDisposable
 
     internal string Url { get; }
     internal bool Failed => failed;
+    internal bool ReadyForFrame { get { lock (gate) return !stopped && !encoding && Stopwatch.GetTimestamp() >= nextFrame; } }
 
     internal LocalScene()
     {

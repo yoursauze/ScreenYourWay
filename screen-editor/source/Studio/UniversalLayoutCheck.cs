@@ -1,4 +1,5 @@
 #if STUDIO_CHECK
+using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -227,7 +228,7 @@ internal sealed partial class JungleSceneService
         void Publish(byte marker, bool provisional = false)
         {
             // RGBA before PublishFrame, BGRX in the monitor buffer.
-            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels).Fill(0xff000000u | marker);
+            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels.AsSpan()).Fill(0xff000000u | marker);
             var layout = owner.Layout;
             scene.PublishFrame(pixels, default, null, provisional, layout, music, game,
                 layout, owner.Options, scene.pauseEpoch);

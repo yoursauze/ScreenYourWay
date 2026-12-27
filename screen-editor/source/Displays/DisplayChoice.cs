@@ -17,9 +17,11 @@ internal sealed record DisplayChoice(string Key, int Rotation = 0, bool Fill = f
 internal sealed class DisplayStore(string file, string? legacyFile = null)
 {
     private const int MaxBytes = 64 * 1024;
+    private enum LoadState { Initial, Ready, Failed }
     private sealed record SavedDisplays(int Version, string? SelectedKey, DisplayChoice[] Screens);
     private readonly Dictionary<string, DisplayChoice> choices = new(StringComparer.Ordinal);
     private string? selectedKey;
+    private LoadState state;
 
     internal static DisplayStore Local()
     {
@@ -28,7 +30,16 @@ internal sealed class DisplayStore(string file, string? legacyFile = null)
     }
 
     internal string? Error { get; private set; }
+    internal bool ReadFailed => state == LoadState.Failed;
     internal DisplayChoice? Find(string key) => choices.GetValueOrDefault(key);
+
+    // File.Exists also returns false for access errors. Only a missing file permits fallback.
+    private static FileStream? OpenIfPresent(string path)
+    {
+        try { return File.OpenRead(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
 
     internal DisplayChoice? Load()
     {
@@ -37,40 +48,49 @@ internal sealed class DisplayStore(string file, string? legacyFile = null)
         selectedKey = null;
         try
         {
-            // Read the previous format only until the first save. Never revive a
-            // forgotten target or use a stale backup when a v2 file is damaged.
-            if (!File.Exists(file))
-            {
-                if (legacyFile == null || !File.Exists(legacyFile)) return null;
-                using var legacy = File.OpenRead(legacyFile);
-                if (legacy.Length > 1024 || JsonSerializer.Deserialize<DisplayChoice>(legacy) is not { Valid: true } old)
-                    throw new JsonException();
-                choices.Add(old.Key, old);
-                selectedKey = old.Key;
-                return old;
-            }
-            using var input = File.OpenRead(file);
-            if (input.Length > MaxBytes || JsonSerializer.Deserialize<SavedDisplays>(input) is not { Version: 2, Screens: not null } saved)
-                throw new JsonException();
-            foreach (var screen in saved.Screens)
-                if (screen is not { Valid: true } || !choices.TryAdd(screen.Key, screen))
-                    throw new JsonException();
-            if (saved.SelectedKey == null) return null;
-            if (!choices.TryGetValue(saved.SelectedKey, out var selected)) throw new JsonException();
-            selectedKey = selected.Key;
+            var selected = Read();
+            selectedKey = selected?.Key;
+            state = LoadState.Ready;
             return selected;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             choices.Clear();
+            state = LoadState.Failed;
             Error = "Не удалось прочитать параметры экрана.";
+            return null;
         }
-        return null;
+    }
+
+    private DisplayChoice? Read()
+    {
+        // Never revive a forgotten target or use a stale backup when a v2 file is damaged.
+        using var input = OpenIfPresent(file);
+        if (input == null)
+        {
+            using var legacy = legacyFile == null ? null : OpenIfPresent(legacyFile);
+            if (legacy == null) return null;
+            if (legacy.Length > 1024 || JsonSerializer.Deserialize<DisplayChoice>(legacy) is not { Valid: true } old)
+                throw new JsonException();
+            choices.Add(old.Key, old);
+            return old;
+        }
+        if (input.Length > MaxBytes || JsonSerializer.Deserialize<SavedDisplays>(input) is not { Version: 2, Screens: not null } saved)
+            throw new JsonException();
+        foreach (var screen in saved.Screens)
+            if (screen is not { Valid: true } || !choices.TryAdd(screen.Key, screen))
+                throw new JsonException();
+        if (saved.SelectedKey == null) return null;
+        if (!choices.TryGetValue(saved.SelectedKey, out var selected)) throw new JsonException();
+        return selected;
     }
 
     internal void Save(DisplayChoice? choice)
     {
         if (choice is { Valid: false }) throw new ArgumentException("Некорректный выбор.", nameof(choice));
+        if (state == LoadState.Initial) Load();
+        // A failed read is not an empty profile. Only an explicit reload can unlock writes.
+        if (ReadFailed) return;
         string temporary = $"{file}.{Guid.NewGuid():N}.tmp";
         try
         {

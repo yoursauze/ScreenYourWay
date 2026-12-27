@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Drawing.Imaging;
@@ -34,9 +35,12 @@ internal static class ScreenChecks
 
         CheckTelemetry();
         CheckSlowTemperature();
-        CheckPackets(reading);
+        var jpeg = CheckPackets(reading);
+        CheckDisplayOperationsAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        Task.WhenAll(CheckBoundedStopAsync(true), CheckBoundedStopAsync(false), CheckPm128HandshakeAsync(jpeg),
+            CheckPm128StopAsync(jpeg)).WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
         MeasureAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
-        Console.WriteLine("PASS 4 layouts, deterministic motion, unavailable telemetry, JPEG and USB packet contracts");
+        Console.WriteLine("PASS 4 layouts, deterministic motion, unavailable telemetry, JPEG, USB packets, display controls and stalled PM128 I/O");
     }
 
     public static async Task MeasureAsync(TimeSpan duration)
@@ -113,7 +117,274 @@ internal static class ScreenChecks
         }
     }
 
-    private static void CheckPackets(CpuReading reading)
+    private static async Task CheckDisplayOperationsAsync()
+    {
+        using var lifetime = new CancellationTokenSource();
+        string status = "";
+        var controls = new DisplayOperations(lifetime.Token, text => status = text);
+        var old = new DisplayEndpoint(DisplayKind.JungleLeopard, "old");
+        var current = new DisplayEndpoint(DisplayKind.ThermalrightPm128, "current");
+        DisplayEndpoint? selected = old;
+        bool enabledDuringSelection = false;
+        void SelectFirst(IReadOnlyList<DisplayEndpoint> results)
+        {
+            selected = results.FirstOrDefault();
+            enabledDuringSelection |= controls.CanToggle(selected);
+        }
+
+        var output = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DisplayEndpoint? connected = null;
+        CancellationToken session = default;
+        Task Run(PanelOutput _, DisplayEndpoint endpoint, CancellationToken token)
+        {
+            connected = endpoint;
+            session = token;
+            return output.Task;
+        }
+
+        var search = new TaskCompletionSource<IReadOnlyList<DisplayEndpoint>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scan = controls.ScanAsync(() => search.Task, SelectFirst);
+        await controls.ToggleOutputAsync(old, Run);
+        await controls.ScanAsync(() => throw new InvalidOperationException("duplicate"), SelectFirst);
+        Require(!controls.CanScan && !controls.CanToggle(old) && connected is null && selected is null,
+            "Selection or repeated click bypassed discovery");
+        search.SetResult([current]);
+        await scan;
+        Require(!enabledDuringSelection && selected == current && controls.CanToggle(selected), "Discovery published too early");
+
+        var running = controls.ToggleOutputAsync(selected, Run);
+        string connecting = status;
+        await controls.ScanAsync(() => Task.FromResult<IReadOnlyList<DisplayEndpoint>>([]), SelectFirst);
+        Require(connected == current && !controls.CanScan && selected == current && status == connecting &&
+            controls.CanToggle(null) && controls.CanStop, "An empty scan or lost selection disabled disconnect");
+        using (session.Register(() => throw new IOException("cancel failed")))
+            await controls.ToggleOutputAsync(null, Run);
+        Require(status.Contains("cancel failed"), "Cancellation failure was lost");
+        await controls.ToggleOutputAsync(current, Run);
+        Require(session.IsCancellationRequested && !controls.CanScan && !controls.CanToggle(current),
+            "Repeated click restarted output during cancellation");
+        output.SetCanceled(session);
+        await running;
+        Require(controls.CanScan && !controls.CanToggle(null) && controls.Output is null, "Stop kept a stale session");
+
+        await controls.ToggleOutputAsync(current, (_, _, _) => Task.FromException(new IOException("connect failed")));
+        Require(controls.CanToggle(current) && status.Contains("connect failed"), "Connection failure blocked retry");
+        await controls.ScanAsync(() => Task.FromException<IReadOnlyList<DisplayEndpoint>>(new IOException("scan failed")), SelectFirst);
+        Require(controls.CanScan && selected is null && !controls.CanToggle(selected) && status.Contains("scan failed"),
+            "Failed discovery kept a stale endpoint");
+
+        var late = new TaskCompletionSource<IReadOnlyList<DisplayEndpoint>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closingScan = controls.ScanAsync(() => late.Task, SelectFirst);
+        string beforeClose = status;
+        lifetime.Cancel();
+        late.SetResult([old]);
+        await closingScan;
+        Require(!controls.CanScan && !controls.CanToggle(old) && selected is null && status == beforeClose,
+            "Late discovery updated a closing window");
+
+        using var exit = new CancellationTokenSource();
+        var closing = new DisplayOperations(exit.Token, text => status = text);
+        var opening = new TaskCompletionSource<IDisplayDevice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new TimedDisplay(Stopwatch.StartNew());
+        var panel = closing.ToggleOutputAsync(current, (sender, _, token) =>
+            sender.RunAsync(_ => opening.Task, () => default, token));
+        string beforeExit = status;
+        exit.Cancel();
+        Require(!closing.CanToggle(current) && !closing.OutputTask.IsCompleted, "Exit lost the pending connection");
+        opening.SetResult(device);
+        await panel;
+        Require(device.Disposed && closing.Output is null && !closing.CanScan && status == beforeExit,
+            "Late connection survived exit or updated a closing window");
+    }
+
+    private static async Task CheckBoundedStopAsync(bool closing)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var endpoint = new DisplayEndpoint(DisplayKind.ThermalrightPm128, "stalled");
+        var worker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var unblock = new ManualResetEventSlim();
+        int updates = 0, attempts = 0;
+        var controls = new DisplayOperations(lifetime.Token, _ => updates++);
+        Task Run(PanelOutput panel, DisplayEndpoint selected, CancellationToken token)
+        {
+            attempts++;
+            if (!closing)
+                token.Register(() => unblock.Wait(TimeSpan.FromSeconds(5)));
+            return worker.Task;
+        }
+        var running = controls.ToggleOutputAsync(endpoint, Run);
+        var output = controls.OutputTask;
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            if (closing) lifetime.Cancel();
+            else await controls.ToggleOutputAsync(null, Run);
+            await Task.WhenAll(output, running).WaitAsync(TimeSpan.FromSeconds(3));
+            await controls.ToggleOutputAsync(endpoint, Run);
+            Require(clock.Elapsed < TimeSpan.FromSeconds(3) && !worker.Task.IsCompleted && attempts == 1 &&
+                !controls.CanToggle(endpoint) && !controls.CanScan, "A stalled worker blocked stop or allowed a second connection");
+        }
+        finally
+        {
+            worker.TrySetException(new IOException("Late open failure"));
+            unblock.Set();
+        }
+        var release = controls.PendingRelease ?? throw new InvalidOperationException("Lost the pending worker");
+        await release.WaitAsync(TimeSpan.FromSeconds(1));
+        controls.CheckStoppedOutput();
+        if (closing)
+            Require(updates == 1 && !controls.CanScan, "Late output changed a closed window");
+        else
+            Require(controls.CanToggle(endpoint), "Settled worker still blocked reconnect");
+    }
+
+    private static async Task CheckPm128HandshakeAsync(byte[] jpeg)
+    {
+        var listen = TimeSpan.FromMilliseconds(50);
+        var guard = TimeSpan.FromSeconds(1);
+        var passive = new StalledHid();
+        var opening = ThermalrightPm128Device.StartAsync(passive, default, listen);
+        try { await opening.WaitAsync(guard); }
+        catch (TimeoutException) when (opening.IsFaulted) { }
+        Require(opening.IsFaulted && passive.Reads == 1 && passive.Writes == 0 && !passive.Closed.Task.IsCompleted,
+            "Stalled passive read allowed an overlapping query or closed its handle");
+        passive.ReleaseRead.SetResult();
+        await passive.Closed.Task.WaitAsync(guard);
+        Require(passive.Reads == 1 && passive.Writes == 0, "Late identity resumed the handshake");
+
+        var failed = new StalledHid(query: true);
+        failed.ReleaseWrite.SetException(new IOException("Query failed"));
+        var request = ThermalrightPm128Device.StartAsync(failed, default, listen);
+        try { await request.WaitAsync(guard); }
+        catch (IOException error) when (error.Message == "Query failed") { }
+        Require(request.IsFaulted && !failed.Closed.Task.IsCompleted, "Failed query lost its pending read");
+        failed.ReleaseRead.SetResult();
+        await failed.Closed.Task.WaitAsync(guard);
+
+        var duplex = new StalledHid(query: true);
+        var query = ThermalrightPm128Device.StartAsync(duplex, default, listen);
+        try { await query.WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch (TimeoutException) when (query.IsFaulted) { }
+        Require(query.IsFaulted && duplex.Reads == 2 && duplex.Writes == 1 && !duplex.Closed.Task.IsCompleted,
+            "Duplex timeout did not isolate both pending reports");
+        duplex.ReleaseRead.SetResult();
+        await duplex.ReadFinished.Task.WaitAsync(guard);
+        Require(!duplex.Closed.Task.IsCompleted, "Reader closed the pending writer");
+        duplex.ReleaseWrite.SetException(new IOException("Late write failure"));
+        await duplex.Closed.Task.WaitAsync(guard);
+        Require(duplex.Closes == 1 && duplex.Reads == 2 && duplex.Writes == 1, "Late handshake resumed I/O");
+
+        var ready = new StalledHid(query: true);
+        ready.ReleaseRead.SetResult();
+        ready.ReleaseWrite.SetResult();
+        using (var device = await ThermalrightPm128Device.StartAsync(ready, default, listen).WaitAsync(guard))
+        {
+            await device.SendAsync(jpeg, default).WaitAsync(guard);
+            await device.SendAsync(jpeg, default).WaitAsync(guard);
+        }
+        int reports = ThermalrightPm128Protocol.PackedLength(jpeg.Length) / ThermalrightPm128Protocol.ReportSize;
+        Require(ready.Reads == 2 && ready.Writes == 1 + 2 * reports && ready.Closes == 1,
+            "Cooperative listen, active query or repeated frame transfer failed");
+    }
+
+    private static async Task CheckPm128StopAsync(byte[] jpeg)
+    {
+        var guard = TimeSpan.FromSeconds(1);
+        var endpoint = new DisplayEndpoint(DisplayKind.ThermalrightPm128, "virtual");
+        using var lifetime = new CancellationTokenSource();
+        int updates = 0;
+        var controls = new DisplayOperations(lifetime.Token, _ => updates++);
+        var stream = new StalledHid();
+        var pool = new ReportPool();
+        using var device = new ThermalrightPm128Device(stream, pool);
+        var running = controls.ToggleOutputAsync(endpoint, (panel, _, token) =>
+            panel.RunAsync(_ => Task.FromResult<IDisplayDevice>(device), () => default, token));
+        var first = controls.Output!;
+        Require(stream.Writes == 1 && pool.Rents == 1, "The synthetic frame never reached HID");
+        var concurrent = device.SendAsync(jpeg, default);
+        try { await concurrent.WaitAsync(guard); }
+        catch (InvalidOperationException) { }
+        Require(concurrent.IsFaulted && pool.Rents == 1, "Overlapping writes shared a HID session");
+        await controls.ToggleOutputAsync(null, (_, _, _) => throw new InvalidOperationException("duplicate"));
+        await running.WaitAsync(guard);
+        Require(first.Status.Sent == 0 && !stream.Closed.Task.IsCompleted && pool.Returns == 0 && controls.CanToggle(endpoint),
+            "Cancelled send waited on HID, counted a frame or released a live report");
+        var retry = device.SendAsync(jpeg, default);
+        try { await retry.WaitAsync(guard); }
+        catch (ObjectDisposedException) { }
+        Require(retry.IsFaulted && pool.Rents == 1, "Retired HID accepted another frame");
+
+        var next = new StalledHid();
+        var replacement = controls.ToggleOutputAsync(endpoint, (_, _, token) => ThermalrightPm128Device.StartAsync(next, token));
+        var second = controls.Output;
+        int before = updates;
+        stream.ReleaseWrite.SetResult();
+        await stream.Closed.Task.WaitAsync(guard);
+        Require(stream.BufferIntact && pool.Returns == 1 && stream.Writes == 1 && stream.Closes == 1 &&
+            controls.CanStop && controls.Output == second && second != first && updates == before,
+            "Late write reused a buffer, continued the frame or changed the replacement session");
+        lifetime.Cancel();
+        await replacement.WaitAsync(guard);
+        Require(!next.Closed.Task.IsCompleted && !controls.CanToggle(endpoint), "Closing reclaimed a pending read");
+        next.ReleaseRead.SetResult();
+        await next.Closed.Task.WaitAsync(guard);
+        Require(updates == before && next.Reads == 1 && next.Writes == 0 && next.Closes == 1,
+            "Late read reached the closed window or restarted output");
+    }
+
+    private sealed class ReportPool : ArrayPool<byte>
+    {
+        internal int Rents, Returns;
+        public override byte[] Rent(int minimumLength)
+        {
+            Rents++;
+            return new byte[minimumLength];
+        }
+
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            Array.Fill(array, (byte)0xCC);
+            Returns++;
+        }
+    }
+
+    // Apart from the first cooperative listen in query mode, ignore cancellation like a stalled driver.
+    private sealed class StalledHid(bool query = false) : MemoryStream
+    {
+        internal readonly TaskCompletionSource ReleaseRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleaseWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReadFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Reads, Writes, Closes;
+        internal bool BufferIntact;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (++Reads == 1 && query)
+                await Task.Delay(Timeout.Infinite, token);
+            await ReleaseRead.Task;
+            Pm128Reply().CopyTo(buffer);
+            ReadFinished.SetResult();
+            return 37;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            Writes++;
+            var original = buffer.ToArray();
+            await ReleaseWrite.Task;
+            BufferIntact = buffer.Span.SequenceEqual(original);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            Closes++;
+            Closed.TrySetResult();
+        }
+    }
+
+    private static byte[] CheckPackets(CpuReading reading)
     {
         using var scene = new CpuScene();
         using var encoder = new PanelJpeg();
@@ -138,13 +409,7 @@ internal static class ScreenChecks
         Require(BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(17)) == jpeg.Length, "Invalid HID payload length");
         Require(packet[21] == 0xFF && packet[22] == 0xD8, "Missing JPEG payload in the first report");
 
-        var handshake = ThermalrightPm128Protocol.CreateHandshakeReport();
-        Require(handshake[0] == 0 && handshake[13] == 1, "Invalid PM128 handshake");
-        handshake[5] = 1;
-        handshake[6] = 128;
-        Require(ThermalrightPm128Protocol.IsIdentity(handshake, unsolicited: false), "PM128 SUB1 was refused");
-        handshake[5] = 2;
-        RejectUnsupported(() => ThermalrightPm128Protocol.IsIdentity(handshake, unsolicited: false));
+        CheckPm128Identity();
 
         var command = JungleLeopardProtocol.CreateCommand(JungleLeopardProtocol.IdentityCommand);
         Require(command[0] == 0x55 && command[1] == 0xAA, "Invalid Jungle header");
@@ -159,6 +424,56 @@ internal static class ScreenChecks
         var v4 = """{"data":{"model":"TXW818-ST7716-1.5inch-hor","region":"fanCoolDevice_v4","version":"3.2","shape":"0AA1","width":360,"height":360,"angle":180}}""";
         InterstellarV4Device.ValidateIdentity(System.Text.Encoding.UTF8.GetBytes(v4));
         RejectUnsupported(() => InterstellarV4Device.ValidateIdentity(System.Text.Encoding.UTF8.GetBytes(v4.Replace("3.2", "3.1"))));
+        return jpeg;
+    }
+
+    private static ReadOnlySpan<byte> Pm128Signature => [0xDA, 0xDB, 0xDC, 0xDD];
+
+    private static byte[] Pm128Reply()
+    {
+        var reply = new byte[37];
+        Pm128Signature.CopyTo(reply.AsSpan(1));
+        reply[5] = 1;
+        reply[6] = 128;
+        reply[13] = 1;
+        reply[17] = 0x10;
+        return reply;
+    }
+
+    private static void CheckPm128Identity()
+    {
+        var request = ThermalrightPm128Protocol.CreateHandshakeReport();
+        Require(request.Length == 513 && request[0] == 0 && request[13] == 1 &&
+            request.AsSpan(1, 4).SequenceEqual(Pm128Signature), "Invalid PM128 handshake");
+
+        var reply = Pm128Reply();
+        foreach (bool unsolicited in new[] { false, true })
+        {
+            Require(ThermalrightPm128Protocol.IsIdentity(reply, unsolicited), "PM128 SUB1 was refused");
+            foreach (int length in new[] { 21, 36, 38, 513 })
+            {
+                var invalid = new byte[length];
+                reply.AsSpan(0, Math.Min(reply.Length, length)).CopyTo(invalid);
+                Require(!ThermalrightPm128Protocol.IsIdentity(invalid, unsolicited), $"Accepted {length}-byte PM128 reply");
+            }
+            foreach (int index in new[] { 0, 1, 2, 3, 4, 13, 17 })
+            {
+                var corrupt = reply.ToArray();
+                corrupt[index] ^= 0x80;
+                Require(!ThermalrightPm128Protocol.IsIdentity(corrupt, unsolicited), $"Accepted corrupt PM128 byte {index}");
+            }
+            foreach (var (model, variant) in new (byte, byte)[] { (128, 0), (128, 2), (68, 1) })
+            {
+                var unsupported = reply.ToArray();
+                unsupported[5] = variant;
+                unsupported[6] = model;
+                RejectUnsupported(() => ThermalrightPm128Protocol.IsIdentity(unsupported, unsolicited));
+            }
+        }
+
+        reply[17] = 0;
+        Require(ThermalrightPm128Protocol.IsIdentity(reply, unsolicited: false) &&
+            !ThermalrightPm128Protocol.IsIdentity(reply, unsolicited: true), "PM128 zero marker requires a query");
     }
 
     private static void RejectUnsupported(Action action)

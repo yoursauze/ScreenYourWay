@@ -58,6 +58,9 @@ internal static class Program
                 }
             }
 
+            if (args is ["--capture", ..] && Console.IsErrorRedirected)
+                Console.OutputEncoding = Encoding.UTF8;
+
             if (args is ["--capture", var path, var shape, var phase])
             {
                 var canvas = ScreenCanvas.ByName(shape);
@@ -69,7 +72,18 @@ internal static class Program
                 using var bitmap = new Bitmap(canvas.Size.Width, canvas.Size.Height, PixelFormat.Format24bppRgb);
                 using (var graphics = Graphics.FromImage(bitmap))
                     scene.Render(graphics, canvas.Size, new CpuReading(61, 24), seconds, canvas.Round);
-                bitmap.Save(path, ImageFormat.Png);
+                FileStream output;
+                try
+                {
+                    output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    Console.Error.WriteLine($"Файл «{path}» уже существует. Выберите другое имя для PNG.");
+                    return 1;
+                }
+                using (output)
+                    bitmap.Save(output, ImageFormat.Png);
                 return 0;
             }
 
@@ -79,6 +93,11 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             Application.Run(new ScreenWindow());
             return 0;
+        }
+        catch (Exception error) when (args is ["--capture", ..])
+        {
+            Console.Error.WriteLine($"Не удалось сохранить PNG. {error.Message}");
+            return 1;
         }
         catch (Exception error)
         {

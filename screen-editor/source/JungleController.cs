@@ -252,13 +252,21 @@ internal sealed partial class JungleController
                     await device.KeepAliveAsync(token).ConfigureAwait(false);
                 SceneOptions current = Options;
                 int fps = Math.Min(current.Fps, profile.RecommendedFps);
+                TimeSpan period = TimeSpan.FromSeconds(1d / fps);
                 var layout = Layout;
                 long number = frame;
                 using Bitmap? bitmap = adaptive ? scene.TakePanelFrame(profile, current) : OutputFrame(frame, out number);
                 if (bitmap is null)
                 {
                     if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
-                    await Frames.WaitForOutputAsync(TimeSpan.FromSeconds(1d / fps), token).ConfigureAwait(false);
+                    // TakePanelFrame has now registered the adaptive request. Consume
+                    // any old notification first, otherwise wake the renderer now.
+                    // Recheck the media heartbeat at its deadline even if no frame arrives.
+                    TimeSpan untilSend = next - clock.Elapsed;
+                    var ready = Frames.WaitForOutputAsync(media != null && untilSend >= TimeSpan.FromMilliseconds(1)
+                        ? untilSend : period, token);
+                    if (!ready.IsCompleted) scene.RequestOutputFrame();
+                    await ready.ConfigureAwait(false);
                     continue;
                 }
                 else
@@ -274,6 +282,11 @@ internal sealed partial class JungleController
                     byte[]? packet = adaptive ? jpeg.Encode(bitmap, profile.JpegQuality, profile.MaxJpegBytes)
                         : jpeg.Encode(bitmap, profile, current.Rotation);
                     if (packet is null) dropped++;
+                    if (media != null)
+                    {
+                        TimeSpan delay = next - clock.Elapsed;
+                        if (delay > TimeSpan.Zero) await pacer.WaitAsync(delay, token).ConfigureAwait(false);
+                    }
                     if (scene.Failure is { } fault) throw fault;
                     if (!ReferenceEquals(current, Options) || !ReferenceEquals(layout, Layout))
                     {
@@ -299,9 +312,12 @@ internal sealed partial class JungleController
                     SetUsbStatus($"USB · {identity} · цель {fps} кадр/с · отправлено {sent}{skipped}");
                 }
 
-                if (profile.SendOnChange) next = clock.Elapsed;
-                next += TimeSpan.FromSeconds(1d / fps);
+                if (media != null) next = clock.Elapsed;
+                next += period;
                 TimeSpan remaining = next - clock.Elapsed;
+                // Allow one preview tick for preparation, but enforce the full
+                // interval after the last acknowledged media upload above.
+                if (media != null) remaining -= TimeSpan.FromSeconds(1d / current.Fps);
                 if (remaining > TimeSpan.Zero)
                     await pacer.WaitAsync(remaining, token).ConfigureAwait(false);
                 else
@@ -337,8 +353,9 @@ internal sealed partial class JungleController
         UpdateRenderDemand();
     }
 
-    // A session needs frames from the start of the handshake through transport cleanup.
-    private void UpdateRenderDemand() => scene.SetPaused(previewMinimized && usb is null);
+    // With no visible preview the sender's pacer is the only frame clock.
+    private void UpdateRenderDemand() => scene.SetPaused(previewMinimized && usb is null,
+        outputOnly: previewMinimized && usb is not null);
 
     private void SetUsbStatus(string status) => Volatile.Write(ref usbStatus, status);
 

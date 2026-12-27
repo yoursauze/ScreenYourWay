@@ -4,6 +4,7 @@ namespace CpuScreen.Displays;
 
 internal static class ThermalrightPm128Protocol
 {
+    private const int InputReportSize = 37;
     internal const int ReportSize = 513;
     private const int ChunkSize = ReportSize - 1;
     private const int HeaderSize = 20;
@@ -19,8 +20,8 @@ internal static class ThermalrightPm128Protocol
 
     internal static bool IsIdentity(ReadOnlySpan<byte> report, bool unsolicited)
     {
-        if (report.Length < 21 || report[0] != 0 || !report.Slice(1, 4).SequenceEqual(Magic) ||
-            report[13] != 1 || (unsolicited && report[17] != 0x10))
+        if (report.Length != InputReportSize || report[0] != 0 || !report.Slice(1, 4).SequenceEqual(Magic) ||
+            report[13] != 1 || (report[17] != 0x10 && (unsolicited || report[17] != 0)))
             return false;
 
         byte variant = report[5];

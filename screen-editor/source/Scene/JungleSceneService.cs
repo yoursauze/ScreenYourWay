@@ -19,6 +19,8 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
     private bool started;
     private bool stopping;
     private bool paused;
+    private bool outputOnly;
+    private bool frameRequested;
     private string? hover;
     private bool transient;
     private StudioLayout? publishedLayout;
@@ -59,16 +61,31 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
         }
     }
 
-    internal void SetPaused(bool value)
+    internal void SetPaused(bool value, bool outputOnly = false)
     {
         lock (lifecycle)
         {
-            if (stopping || paused == value)
+            if (stopping || paused == value && this.outputOnly == outputOnly)
                 return;
+            this.outputOnly = outputOnly;
             Volatile.Write(ref paused, value);
-            if (value) Interlocked.Increment(ref pauseEpoch);
-            if (!value)
-                Monitor.PulseAll(lifecycle);
+            if (value)
+            {
+                frameRequested = false;
+                Interlocked.Increment(ref pauseEpoch);
+            }
+            Monitor.PulseAll(lifecycle);
+        }
+    }
+
+    internal void RequestOutputFrame()
+    {
+        lock (lifecycle)
+        {
+            if (stopping || paused) return;
+            // Remember a miss even if the preview is minimized just after it.
+            frameRequested = true;
+            if (outputOnly) Monitor.PulseAll(lifecycle);
         }
     }
 
@@ -106,6 +123,14 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
             using var processes = new TriggerProcesses();
             StudioTrigger[]? watched = null;
             bool watchGames = false, watchMusic = false;
+            Action<StudioTrigger[]> updateRules = rules =>
+            {
+                if (ReferenceEquals(watched, rules)) return;
+                watched = rules;
+                watchGames = rules.Any(t => t.Enabled && t.Event == "game");
+                watchMusic = rules.Any(t => t.Enabled && t.Event == "music");
+                if (!controller.IsDemo) WatchApplications(processes, rules);
+            };
             string? simulated = null;
             var examples = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var incidents = new JungleIncidentTimeline(new Random());
@@ -118,10 +143,22 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
             double effectStartedAt = 0;
             while (!stop.IsCancellationRequested)
             {
-                if (WaitWhilePaused(music, game))
+                if (WaitWhilePaused(music, game, updateRules))
                     nextFrame = Stopwatch.GetTimestamp();
-                if (stop.IsCancellationRequested)
-                    break;
+                bool byRequest;
+                lock (lifecycle)
+                {
+                    if (stopping) break;
+                    if (paused) continue;
+                    byRequest = outputOnly;
+                    if (byRequest && !frameRequested)
+                    {
+                        Monitor.Wait(lifecycle);
+                        nextFrame = Stopwatch.GetTimestamp();
+                        continue;
+                    }
+                    frameRequested = false;
+                }
 
                 long now = Stopwatch.GetTimestamp();
                 long epoch = Volatile.Read(ref pauseEpoch);
@@ -132,7 +169,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     ? readCpu()
                     : new(options.DemoTemperature, 5400f, options.DemoLoad, "Демо");
                 var weather = weatherProvider.Read(options, DateTimeOffset.UtcNow, seconds);
-                string? preview = Volatile.Read(ref hover);
+                string? preview = byRequest ? null : Volatile.Read(ref hover);
                 bool provisional = false;
                 if (preview is not null && JungleWeatherState.TryGetPreset(preview, out var preset, out int? code))
                 {
@@ -141,15 +178,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     weather.Readout = JungleWeatherProvider.PresetReadout(preset, code);
                 }
                 var doc = controller.Document;
-                if (!ReferenceEquals(watched, doc.Triggers))
-                {
-                    watched = doc.Triggers;
-                    watchGames = watched.Any(t => t.Enabled && t.Event == "game");
-                    watchMusic = watched.Any(t => t.Enabled && t.Event == "music");
-                    if (!controller.IsDemo)
-                        processes.Watch(watched.Where(t => t.Enabled && t.Event == "app")
-                            .Select(t => TriggerRules.ProcessKey(t.ProcessName)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-                }
+                updateRules(doc.Triggers);
                 if (controller.IsDemo && simulated != controller.DemoProcess)
                 {
                     simulated = controller.DemoProcess;
@@ -158,7 +187,6 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     game.DemoName = string.Equals(simulated, "cs2", StringComparison.OrdinalIgnoreCase)
                         ? "Counter-Strike 2" : "Drift City";
                 }
-                if (watchMusic) music.SetEnabled(true);
                 bool detectGames = doc.Mode == "auto" || watchGames;
                 if (detectGames) game.EnsureDetection();
                 var clock = doc.Triggers.Length == 0 ? default : DateTime.Now;
@@ -168,7 +196,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 bool captureFps = selected.Widgets.Any(w => w.Kind == "fps");
                 game.SetEnabled(detectGames || captureFps, captureFps);
                 var layout = selected.Resolve(reading);
-                music.SetEnabled(watchMusic || layout.Widgets.Any(w => w.Kind == "music"));
+                music.SetAccess(StudioMusic.Required(watchMusic, layout.Widgets));
                 weather.Frame = StudioWeather.Adjust(weather.Frame, layout);
                 var (temperature, waterLevel) = thermometer.Advance(reading.Celsius, options.LiveCpu, now);
                 float activity = (float)layout.Value("waterActivity", water.Advance(JungleSceneTuning.Activity(reading.LoadPercent), now));
@@ -193,6 +221,8 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 if (!summary.Equals(Status, StringComparison.Ordinal))
                     Volatile.Write(ref status, summary);
 
+                // USB already waits for its profile interval after each delivery.
+                if (byRequest) continue;
                 nextFrame += Stopwatch.Frequency / Math.Clamp(options.Fps, 15, 30);
                 long completed = Stopwatch.GetTimestamp();
                 if (nextFrame > completed)
@@ -228,24 +258,41 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
         }
     }
 
-    private bool WaitWhilePaused(StudioMusic music, StudioGame game)
+    private static void WatchApplications(TriggerProcesses processes, StudioTrigger[] rules) =>
+        processes.Watch(rules.Where(t => t.Enabled && t.Event == "app")
+            .Select(t => TriggerRules.ProcessKey(t.ProcessName)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+
+    private bool WaitWhilePaused(StudioMusic music, StudioGame game, Action<StudioTrigger[]> updateRules)
     {
         if (!Volatile.Read(ref paused))
             return false;
         music.SetEnabled(false);
         game.SetEnabled(false);
-        lock (lifecycle)
+        // MCP can disable the last application rule without resuming the preview.
+        // Re-read under the same lock as the wakeup so no edit can be missed.
+        void RulesChanged()
         {
-            while (paused && !stopping)
-                Monitor.Wait(lifecycle);
-            return true;
+            lock (lifecycle) Monitor.PulseAll(lifecycle);
         }
+        controller.DocumentChanged += RulesChanged;
+        try
+        {
+            lock (lifecycle)
+            {
+                while (paused && !stopping)
+                {
+                    updateRules(controller.Document.Triggers);
+                    Monitor.Wait(lifecycle);
+                }
+                return true;
+            }
+        }
+        finally { controller.DocumentChanged -= RulesChanged; }
     }
 
     private void PublishFrame(byte[] pixels, JungleReading reading, JungleWeatherReadout? weather, bool provisional,
         StudioLayout layout, StudioMusic music, StudioGame game, StudioLayout selected, SceneOptions options, long epoch)
     {
-        JungleFramePixels.PrepareBitmapPixels(pixels);
         Bitmap frame = JungleFramePixels.CopyBitmap(pixels, NativeSize, spare);
         spare = null;
         try

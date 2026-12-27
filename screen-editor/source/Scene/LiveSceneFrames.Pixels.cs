@@ -8,21 +8,25 @@ namespace JungleScreen;
 
 internal static class JungleFramePixels
 {
-    internal static void PrepareBitmapPixels(byte[] pixels)
+    // Swap R and B directly into the locked surface. G and the fourth byte pass through.
+    private static void CopyBgrx(ReadOnlySpan<uint> rgba, Span<uint> bgrx)
     {
-        // GDI+ stores RGB32 as BGRX. Keep the renderer's top-down row order.
-        Span<byte> remaining = pixels;
+        int i = 0;
         if (Avx2.IsSupported)
         {
             var lane = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
             var mask = Vector256.Create(lane, lane);
-            Span<Vector256<byte>> blocks = MemoryMarshal.Cast<byte, Vector256<byte>>(remaining);
-            foreach (ref var block in blocks)
-                block = Avx2.Shuffle(block, mask);
-            remaining = remaining[(blocks.Length * Vector256<byte>.Count)..];
+            var source = MemoryMarshal.Cast<uint, Vector256<byte>>(rgba);
+            var target = MemoryMarshal.Cast<uint, Vector256<byte>>(bgrx);
+            for (int block = 0; block < source.Length; block++)
+                target[block] = Avx2.Shuffle(source[block], mask);
+            i = source.Length * Vector256<uint>.Count;
         }
-        foreach (ref uint pixel in MemoryMarshal.Cast<byte, uint>(remaining))
-            pixel = (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
+        for (; i < rgba.Length; i++)
+        {
+            uint pixel = rgba[i];
+            bgrx[i] = (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
+        }
     }
 
     // GDI+ can share storage after Bitmap.Clone. A slow JPEG writer then delays
@@ -36,7 +40,7 @@ internal static class JungleFramePixels
 
     // Only the producer's retired surface may be reused. Readers own separate clones.
     // On success ownership moves to the caller, on failure reuse stays with its owner.
-    internal static Bitmap CopyBitmap(byte[] pixels, Size size, Bitmap? reuse = null)
+    internal static unsafe Bitmap CopyBitmap(byte[] pixels, Size size, Bitmap? reuse = null)
     {
         if (pixels.Length != checked(size.Width * size.Height * 4))
             throw new ArgumentException("Expected exactly four bytes per pixel.", nameof(pixels));
@@ -48,12 +52,15 @@ internal static class JungleFramePixels
             var data = bitmap.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
             try
             {
-                int stride = size.Width * 4;
-                if (data.Stride == stride)
-                    Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+                ReadOnlySpan<uint> rgba = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
+                byte* scan0 = (byte*)data.Scan0;
+                if (data.Stride == size.Width * 4)
+                    CopyBgrx(rgba, new Span<uint>(scan0, rgba.Length));
                 else
+                    // Follow the signed stride from the first logical row, leaving padding untouched.
                     for (int y = 0; y < size.Height; y++)
-                        Marshal.Copy(pixels, y * stride, data.Scan0 + y * data.Stride, stride);
+                        CopyBgrx(rgba.Slice(y * size.Width, size.Width),
+                            new Span<uint>(scan0 + (nint)y * data.Stride, size.Width));
             }
             finally
             {

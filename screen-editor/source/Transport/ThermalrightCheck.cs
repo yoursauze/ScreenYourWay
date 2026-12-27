@@ -315,6 +315,145 @@ internal static partial class StudioCheck
         Check(hid.Writes == 1 && !device.NeedsKeepAlive, "Thermalright · незавершённый кадр не повторяется");
     }
 
+    // The driver retains the supplied memory even after the caller has cancelled.
+    private sealed class StalledHid : MemoryStream, IUsbSource
+    {
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal bool Query, FailQuery;
+        internal int Reads;
+        private int writes;
+        internal int Writes => Volatile.Read(ref writes);
+
+        public Task<IDisplayDevice> ConnectAsync(CancellationToken token) =>
+            Task.FromResult<IDisplayDevice>(new TrDevice(this));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (++Reads == 1 && Query) await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+            await Release.Task.ConfigureAwait(false);
+            ThermalrightReply(128, 1).CopyTo(buffer);
+            return 37;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            Interlocked.Increment(ref writes);
+            if (FailQuery) throw new IOException("HID");
+            await Release.Task.ConfigureAwait(false);
+            throw new IOException("Поздняя ошибка HID");
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            Closed.TrySetResult();
+        }
+    }
+
+    private static void CheckThermalrightStalls(PanelJpeg codec)
+    {
+        var guard = TimeSpan.FromSeconds(2);
+        var listen = TimeSpan.FromMilliseconds(60);
+        var passive = new StalledHid();
+        var opening = TrDevice.StartAsync(passive, ThermalrightHid, default, listenTimeout: listen);
+        try
+        {
+            Check(Rejects<TimeoutException>(() => opening.WaitAsync(guard).GetAwaiter().GetResult()) &&
+                opening.IsFaulted && passive.Reads == 1 && passive.Writes == 0 && !passive.Closed.Task.IsCompleted,
+                "PM128 · зависшее чтение ограничено, второго чтения и запроса нет");
+        }
+        finally { passive.Release.TrySetResult(); }
+        passive.Closed.Task.WaitAsync(guard).GetAwaiter().GetResult();
+
+        var query = new StalledHid { Query = true, FailQuery = true };
+        try
+        {
+            Check(Rejects<IOException>(() => TrDevice.StartAsync(query, ThermalrightHid, default, listenTimeout: listen)
+                .WaitAsync(guard).GetAwaiter().GetResult()) && query.Reads == 2 && query.Writes == 1 &&
+                !query.Closed.Task.IsCompleted, "PM128 · зависший ответ не блокирует ошибку запроса");
+        }
+        finally { query.Release.TrySetResult(); }
+        query.Closed.Task.WaitAsync(guard).GetAwaiter().GetResult();
+
+        var duplex = new StalledHid { Query = true };
+        try
+        {
+            var connecting = TrDevice.StartAsync(duplex, ThermalrightHid, default, listenTimeout: listen);
+            Check(Rejects<TimeoutException>(() => connecting.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult()) &&
+                connecting.IsFaulted && duplex.Reads == 2 && duplex.Writes == 1 && !duplex.Closed.Task.IsCompleted,
+                "PM128 · таймаут запроса ограничивает обе зависшие операции");
+        }
+        finally { duplex.Release.TrySetResult(); }
+        duplex.Closed.Task.WaitAsync(guard).GetAwaiter().GetResult();
+
+        using var frame = new Bitmap(1280, 480);
+        byte[] jpeg = codec.Encode(frame, 68, 256 * 1024) ?? throw new InvalidOperationException("PM128 JPEG");
+        using var stop = new CancellationTokenSource();
+        var pending = new StalledHid();
+        using var device = new TrDevice(pending);
+        try
+        {
+            var sending = device.SendAsync(jpeg, stop.Token);
+            stop.Cancel();
+            Check(Rejects<OperationCanceledException>(() => sending.WaitAsync(guard).GetAwaiter().GetResult()) &&
+                sending.IsCanceled && !device.NeedsKeepAlive &&
+                Rejects<ObjectDisposedException>(() => device.SendAsync(jpeg, default).WaitAsync(guard).GetAwaiter().GetResult()) &&
+                pending.Writes == 1 && !pending.Closed.Task.IsCompleted,
+                "PM128 · отмена не ждёт драйвер, зависший сеанс не принимает новые кадры");
+        }
+        finally { pending.Release.TrySetResult(); }
+        pending.Closed.Task.WaitAsync(guard).GetAwaiter().GetResult();
+        Check(pending.Writes == 1 && !pending.CanWrite, "PM128 · после поздней ошибки нет продолжения кадра, HID закрыт");
+    }
+
+    private static void CheckThermalrightSwitch()
+    {
+        var editor = new JungleController(new SceneOptions { Effect = "off" });
+        var hung = new StalledHid();
+        int frames = 0;
+        editor.Frames.Published += () => Interlocked.Increment(ref frames);
+        var guard = TimeSpan.FromSeconds(3);
+        try
+        {
+            editor.SetPreviewMinimized(true);
+            editor.ConnectUsbAsync(hung).WaitAsync(guard).GetAwaiter().GetResult();
+            Check(SpinWait.SpinUntil(() => hung.Writes == 1, 15000),
+                "PM128 · скрытая сцена начала запись");
+            editor.DisconnectUsbAsync().WaitAsync(guard).GetAwaiter().GetResult();
+            Check(!editor.HasUsbSession && editor.Delivered == 0 && editor.OutputFailure == null &&
+                !hung.Closed.Task.IsCompleted, "PM128 · отключение не ждёт зависшую запись и не засчитывает её");
+
+            var v4 = new TestSink(new DisplayProfile("V4", null, new(360, 360), RotateFlipType.RotateNoneFlipNone,
+                4, 60000, 78, true) { Choice = new DisplayChoice(new string('F', 64)) });
+            int before = Volatile.Read(ref frames);
+            editor.ConnectUsbAsync(v4).WaitAsync(guard).GetAwaiter().GetResult();
+            Check(SpinWait.SpinUntil(() => editor.Delivered >= 3, guard) && Volatile.Read(ref frames) - before <= 5,
+                "PM128 → V4 · скрытая сцена рисует по запросу новой панели");
+            hung.Release.TrySetResult();
+            hung.Closed.Task.WaitAsync(guard).GetAwaiter().GetResult();
+            Check(SpinWait.SpinUntil(() => editor.Delivered >= 4, guard) && editor.UsbConnected &&
+                editor.OutputFailure == null && hung.Writes == 1, "PM128 · поздняя ошибка не прерывает V4");
+
+            before = Volatile.Read(ref frames);
+            editor.SetPreviewMinimized(false);
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref frames) - before >= 10, 1000),
+                "V4 · восстановленный предпросмотр не ограничен частотой панели");
+            editor.SetPreviewMinimized(true);
+            editor.DisconnectUsbAsync().WaitAsync(guard).GetAwaiter().GetResult();
+            Thread.Sleep(150);
+            before = Volatile.Read(ref frames);
+            Thread.Sleep(320);
+            Check(Volatile.Read(ref frames) == before && !editor.HasUsbSession && v4.Disposed,
+                "V4 · скрытая сцена без панели остаётся на паузе");
+        }
+        finally
+        {
+            hung.Release.TrySetResult();
+            editor.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
+        }
+    }
+
     private static void CheckThermalrightRefresh(PanelJpeg codec)
     {
         using var hid = new VirtualThermalright(ThermalrightReply(128, 1));
@@ -351,6 +490,9 @@ internal static partial class StudioCheck
         CheckThermalrightPacking();
         using var codec = new PanelJpeg();
         CheckThermalrightCancellation(codec);
+        CheckThermalrightStalls(codec);
+        CheckThermalrightSwitch();
+        JungleSceneService.CheckPausedAppRule(Check);
         CheckThermalrightRefresh(codec);
         using var tiny = new Bitmap(11, 12);
         var wrongSize = codec.Encode(tiny, 85, 8192) ?? throw new InvalidOperationException("Тестовый JPEG");
@@ -373,6 +515,56 @@ internal static partial class StudioCheck
         foreach (byte model in row.Models)
         foreach (byte sub in row.Subs)
             CheckThermalrightFrame(codec, row, model, sub, wrongSize);
+    }
+}
+
+internal sealed partial class JungleSceneService
+{
+    internal static void CheckPausedAppRule(Action<bool, string> check)
+    {
+        var doc = new StudioDocument { Triggers = [new("app1", "app", "mode", "game", ProcessName: "test.exe")] };
+        var editor = new JungleController(doc, out var scene);
+        int scans = 0;
+        using var processes = new TriggerProcesses(() =>
+        {
+            Interlocked.Increment(ref scans);
+            return new(IntPtr.Zero, ownsHandle: false);
+        });
+        using var disabled = new ManualResetEventSlim();
+        editor.SetPreviewMinimized(true);
+        var waiting = Task.Run(() =>
+        {
+            using var music = new StudioMusic(true);
+            using var game = new StudioGame(true);
+            scene.WaitWhilePaused(music, game, rules =>
+            {
+                WatchApplications(processes, rules);
+                if (!rules[0].Enabled) disabled.Set();
+            });
+        });
+        try
+        {
+            check(SpinWait.SpinUntil(() => Volatile.Read(ref scans) > 0, 3000),
+                "Пауза · активное правило запрашивает виртуальный снимок процессов");
+            string session = Guid.NewGuid().ToString("N");
+            var args = System.Text.Json.JsonSerializer.SerializeToElement(new
+            {
+                session, version = 1, expectedRevision = doc.Revision, preview = false, id = "app1", enabled = false
+            });
+            const string tool = "screen_enable_trigger";
+            check(StudioTools.Validate(tool, args) == null && StudioTools.Execute(editor, session, tool, args).Ok &&
+                disabled.Wait(3000), "Пауза · MCP отключает последнее правило приложения");
+            int before = Volatile.Read(ref scans);
+            Thread.Sleep(650);
+            check(!waiting.IsCompleted && Volatile.Read(ref scans) == before,
+                "Пауза · после отключения правила опрос прекратился без возобновления сцены");
+        }
+        finally
+        {
+            editor.SetPreviewMinimized(false);
+            waiting.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            editor.ShutdownAsync().GetAwaiter().GetResult();
+        }
     }
 }
 #endif

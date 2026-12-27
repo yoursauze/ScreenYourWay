@@ -12,6 +12,10 @@ internal sealed record SceneOptions
     public int DemoTemperature { get; init; } = 52;
     public int DemoLoad { get; init; } = 32;
     public string Weather { get; init; } = "clear";
+    internal SceneOptions WithoutLocation() => this with
+    {
+        Latitude = null, Longitude = null, Weather = Weather == "auto" ? "clear" : Weather
+    };
     public double? Latitude { get; init; }
     public double? Longitude { get; init; }
     public string Effect { get; init; } = "auto";

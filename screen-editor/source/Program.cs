@@ -22,6 +22,8 @@ internal static class Program
         {
 #if STUDIO_CHECK
             if (args is ["--qa", var dir]) return StudioCheck.Run(dir);
+            if (args is ["--measure", var mode, var duration] && int.TryParse(duration, out int seconds))
+                return StudioCheck.Measure(mode, seconds);
 #endif
             if (args is ["--mcp"]) return StudioBridge.RunStdio();
             if (args is ["--capture", var file])

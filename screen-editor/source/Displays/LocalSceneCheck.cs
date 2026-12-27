@@ -62,6 +62,7 @@ internal static partial class StudioCheck
         }
 
         using var scene = new LocalScene();
+        Check(scene.ReadyForFrame, "Живой экран · новый кодировщик готов к первому кадру");
         var root = Address(scene);
         var frame = new Uri(root, "frame.jpg");
         var page = Get(root, HttpStatusCode.OK, "text/html");
@@ -72,6 +73,7 @@ internal static partial class StudioCheck
             html.Contains("setTimeout(refresh") && html.Contains($"{pollMs} -") && !html.Contains("://") &&
             !html.Contains("<script src") && !html.Contains(root.AbsolutePath),
             "Живой экран · страница и Kraken, весь экран, локальный JPEG каждые 80 мс без кеша");
+        CheckPageRecovery(html);
         Check(Get(frame, HttpStatusCode.NoContent).Length == 0 &&
             Get(new Uri(root, "/"), HttpStatusCode.NotFound).Length == 0 &&
             Get(new Uri(root, "/frame.jpg"), HttpStatusCode.NotFound).Length == 0,
@@ -139,13 +141,16 @@ internal static partial class StudioCheck
 
         var first = new Bitmap(1920, 1080);
         var second = new Bitmap(32, 32);
-        bool accepted = SpinWait.SpinUntil(() => scene.TrySubmit(first), 3000);
+        bool ready = SpinWait.SpinUntil(() => scene.ReadyForFrame, 3000);
+        bool accepted = scene.TrySubmit(first);
+        bool busyHint = !scene.ReadyForFrame;
         bool busy = !scene.TrySubmit(second);
         if (!accepted) first.Dispose();
         if (busy) second.SetPixel(0, 0, Color.White);
         scene.Dispose();
         scene.Dispose();
-        Check(accepted && busy && !scene.TrySubmit(second) && second.GetPixel(0, 0).R == 255,
+        Check(ready && accepted && busyHint && busy && !scene.ReadyForFrame &&
+            !scene.TrySubmit(second) && second.GetPixel(0, 0).R == 255,
             "Живой экран · занятый и остановленный кодировщик оставляют кадр владельцу");
         second.Dispose();
         Check(Closed(pending) && PortClosed(root) && !scene.Failed,
@@ -225,8 +230,146 @@ internal static partial class StudioCheck
         invalid.Dispose();
         using var refused = new Bitmap(1, 1);
         Check(next.TrySubmit(invalid) && SpinWait.SpinUntil(() => next.Failed, 3000) &&
-            !next.TrySubmit(refused) && refused.Width == 1,
+            !next.ReadyForFrame && !next.TrySubmit(refused) && refused.Width == 1,
             "Живой экран · ошибка кодирования завершает сеанс, следующий кадр остаётся у отправителя");
+    }
+
+    private static void CheckPageRecovery(string html)
+    {
+        string script = html.Split("<script>")[1].Split("</script>")[0];
+        Check(script.Contains("picture.removeAttribute('src')") && script.Contains("Promise.race(") &&
+            script.Contains("AbortController") && script.Contains("controller.abort()") &&
+            script.Contains("clearTimeout(") && script.Contains("retryMs[errors - 1]"),
+            "Живой экран · страница содержит очистку кадра, таймаут, отмену и повторный опрос");
+
+        // Exercise the delivered script with virtual time and no browser. Node is optional for SDK-only QA.
+        string node = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
+        if (!File.Exists(node))
+        {
+            Console.WriteLine("SKIP Живой экран · системный Node.js недоступен для проверки JavaScript");
+            return;
+        }
+        var start = new ProcessStartInfo(node)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false)
+        };
+        using var runner = Process.Start(start) ?? throw new InvalidOperationException("Node.js");
+        using (var input = runner.StandardInput)
+            input.WriteLine($$$"""
+                const assert = require('node:assert/strict');
+                const vm = require('node:vm');
+                const script = {{{System.Text.Json.JsonSerializer.Serialize(script)}}};
+                const timers = new Map(), urls = new Set();
+                let now = 0, timerId = 0, requests = 0, status, fault, resume, signal;
+                function stage(name) {
+                  if (fault === name + '-error') throw Error();
+                  if (fault === 'overdue' && name === 'decode') now += 491;
+                  // Ignore cancellation to simulate a completion arriving after recovery.
+                  if (fault === name) return new Promise(resolve => { resume = resolve; });
+                }
+                class Image {
+                  src = 0;
+                  removeAttribute(key) { if (key === 'src') this.src = 0; }
+                  replaceWith(next) { assert.equal(this, picture); picture = next; }
+                  async decode() { await stage('decode'); }
+                }
+                let picture = new Image();
+                const page = {
+                  AbortController, Image,
+                  document: {querySelector: () => picture}, performance: {now: () => now},
+                  URL: {
+                    createObjectURL(id) { urls.add(id); return id; },
+                    revokeObjectURL(id) { urls.delete(id); }
+                  },
+                  async fetch(path, options) {
+                    const id = ++requests, code = status;
+                    signal = options.signal;
+                    now += 10;
+                    await stage('fetch');
+                    if (!code) throw Error();
+                    return {status: code, ok: code < 400, async blob() { await stage('blob'); return id; }};
+                  },
+                  setTimeout(callback, ms) {
+                    timers.set(++timerId, {at: now + ms, callback});
+                    return timerId;
+                  },
+                  clearTimeout(id) { timers.delete(id); }
+                };
+                const flush = () => new Promise(setImmediate);
+                async function tick() {
+                  assert.equal(timers.size, 1);
+                  const [[id, timer]] = timers;
+                  timers.delete(id);
+                  now = timer.at;
+                  timer.callback();
+                  await flush();
+                }
+                async function poll(code, failure) {
+                  status = code;
+                  fault = failure;
+                  const before = requests;
+                  await tick();
+                  assert.equal(requests, before + 1);
+                }
+                function expect(delay, visible) {
+                  assert.equal(timers.size, 1);
+                  assert.equal(timers.values().next().value.at - now, delay);
+                  assert.equal(picture.src, visible);
+                  assert.equal(urls.size, 0);
+                }
+                async function recover() {
+                  await poll(200);
+                  expect(70, requests);
+                }
+                process.exitCode = 1;
+                (async () => {
+                  page.setTimeout(() => vm.runInNewContext(script, page), 0);
+                  await recover();
+                  for (const count of [1, 4, 20]) {
+                    for (let i = 0; i < count; i++) {
+                      await poll(i % 2 ? 503 : 0);
+                      expect([500, 500, 500, 1000, 2000][i] ?? 4000, 0);
+                    }
+                    await recover();
+                  }
+                  await poll(204);
+                  expect(70, 0);
+                  await recover();
+                  for (const failure of ['blob-error', 'decode-error', 'overdue']) {
+                    await poll(200, failure);
+                    expect(500, 0);
+                    await recover();
+                  }
+                  for (const stalled of ['fetch', 'blob', 'decode']) {
+                    const previous = requests, start = now + 70;
+                    resume = undefined;
+                    await poll(200, stalled);
+                    assert.equal(typeof resume, 'function');
+                    assert.equal(picture.src, previous);
+                    await tick();
+                    assert.equal(now - start, 500);
+                    assert.equal(signal.aborted, true);
+                    assert.equal(requests, previous + 1);
+                    expect(500, 0);
+                    await recover();
+                    const fresh = requests;
+                    resume();
+                    await flush();
+                    expect(70, fresh);
+                    assert.equal(requests, fresh);
+                  }
+                  process.exitCode = 0;
+                })().catch(error => console.error(error));
+                """);
+        if (!runner.WaitForExit(5000))
+        {
+            runner.Kill();
+            throw new TimeoutException("Живой экран · проверка JavaScript");
+        }
+        Check(runner.ExitCode == 0,
+            "Живой экран · JS очищает кадр при первом отказе и 204, восстанавливает ритм после 1, 4 и 20 ошибок, " +
+            "отменяет зависшие fetch, blob и decode без двойного опроса и запоздалых кадров");
     }
 }
 #endif

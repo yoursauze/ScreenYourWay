@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
 
     <UseWPF>true</UseWPF>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -10,9 +10,9 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PlatformTarget>x64</PlatformTarget>
     <SelfContained>true</SelfContained>
-    <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">8.0.31</RuntimeFrameworkVersion>
+    <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">10.0.16</RuntimeFrameworkVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.3.0-rc.9.dev</Version>
+    <Version>0.3.0-rc.10</Version>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <AssemblyName>ScreenEditor</AssemblyName>
@@ -28,6 +28,7 @@
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
     <Compile Include="../qa/Studio/StudioCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="StudioCheck.cs" />
     <Compile Include="../qa/Studio/MonitorCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="MonitorCheck.cs" />
+    <Compile Include="../qa/Studio/ResourceCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="ResourceCheck.cs" />
     <None Update="assets/presentmon/PresentMon-2.3.1-x64.exe;assets/presentmon/LICENSE.txt"
           TargetPath="presentmon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
@@ -37,6 +38,26 @@
     <Content Include="assets/live-scenes/jungle/**" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <Content Include="THIRD-PARTY-NOTICES.md;LICENSE-Lucide.txt;README.txt;MCP.md;Demo.cmd;Scenario.cmd;Demo-MCP.cmd;Triggers.cmd" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../licenses/*.txt" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../docs/START.md;../../docs/HELP.md;../../docs/DISPLAY-DEVELOPMENT.md;../../docs/VALIDATION.md;../../docs/BUILD.md"
+             Link="docs/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SelfContained)' == 'true'">
+    <Content Include="$(NuGetPackageRoot)/microsoft.netcore.app.runtime.win-x64/$(RuntimeFrameworkVersion)/LICENSE.TXT"
+             Link="licenses/dotnet.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/microsoft.netcore.app.runtime.win-x64/$(RuntimeFrameworkVersion)/THIRD-PARTY-NOTICES.TXT"
+             Link="licenses/dotnet-notices.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/microsoft.windowsdesktop.app.runtime.win-x64/$(RuntimeFrameworkVersion)/LICENSE"
+             Link="licenses/desktop.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/hidsharp/2.6.4/LICENSE.txt"
+             Link="licenses/HidSharp.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/system.management/10.0.2/THIRD-PARTY-NOTICES.TXT"
+             Link="licenses/system-management-notices.txt" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/system.io.ports/10.0.3/THIRD-PARTY-NOTICES.TXT"
+             Link="licenses/system-ports-notices.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="Music/Music.props" />
 </Project>

@@ -92,7 +92,7 @@ internal partial class AtlasWindow
         }
         var lat = Input("Широта",Options.Latitude);
         var lon = Input("Долгота",Options.Longitude);
-        PopupBody.Children.Add(Paragraph("Только в этом режиме приложение передаёт координаты в Open-Meteo для получения погоды. Можно указать центр города."));
+        PopupBody.Children.Add(Paragraph("Координаты сохраняются в профиле. В режиме «По координатам» редактор отправляет их в Open-Meteo, в том числе после перезапуска. Достаточно центра города."));
         var error=Label("",14,Rust);
         error.Visibility=Visibility.Collapsed;
         PopupBody.Children.Add(error);
@@ -113,6 +113,16 @@ internal partial class AtlasWindow
         apply.Foreground=Dark;
         apply.Margin=new Thickness(0,12,0,0);
         PopupBody.Children.Add(apply);
+        if (Options.Latitude != null || Options.Longitude != null)
+        {
+            var forget = MakeButton("Удалить координаты", () =>
+            {
+                Apply(Options.WithoutLocation());
+                ClosePopup();
+            });
+            forget.Margin = new Thickness(0, 6, 0, 0);
+            PopupBody.Children.Add(forget);
+        }
         lat.Focus();
     }
 

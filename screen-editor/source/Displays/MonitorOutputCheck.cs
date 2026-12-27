@@ -1,5 +1,6 @@
 #if STUDIO_CHECK
 using System.Drawing;
+using System.Text.Json;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Stretch = System.Windows.Media.Stretch;
@@ -56,6 +57,40 @@ internal static partial class StudioCheck
             locked.Angles.Children.OfType<Button>().Concat(locked.Modes.Children.OfType<Button>()).All(b => !b.IsEnabled) &&
             AtlasWindow.FormatButtons(choice, false, false, store.Save).Modes.Children.Count == 2,
             "Монитор · повторный выбор «Авто», независимые настройки, блокировка на время показа и два режима Flow");
+
+        byte[] before = File.ReadAllBytes(path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check(loaded.Load() == null && loaded.ReadFailed && loaded.Error != null && loaded.Find(key) == null,
+                "Экраны · отказ чтения не выдаёт прежние параметры за загруженные");
+        // The lock is already gone. Neither a default choice nor Forget may replace the unread file.
+        loaded.Save(choice);
+        loaded.Save(null);
+        Check(loaded.Error != null && loaded.Find(key) == null && File.ReadAllBytes(path).SequenceEqual(before),
+            "Экраны · выбор и забывание заблокированы до успешного чтения обоих профилей");
+        var reselected = AtlasWindow.CheckDisplayReselection(path, loaded, choice, Check);
+        Check(reselected == saved && !loaded.ReadFailed && loaded.Error == null && loaded.Find(other.Key) == other,
+            "Экраны · повторный выбор восстановил оба профиля до сохранения");
+        loaded.Save(reselected);
+        var verified = new DisplayStore(path);
+        Check(verified.Load() == saved && verified.Find(other.Key) == other,
+            "Экраны · повторный выбор сохранил параметры соседнего дисплея");
+
+        string legacy = Path.Combine(dir, "work", "legacy-choice.json");
+        string damaged = Path.Combine(dir, "work", "invalid-choice.json");
+        File.WriteAllText(legacy, JsonSerializer.Serialize(other));
+        var inaccessible = new DisplayStore(Path.GetDirectoryName(path)!, legacy);
+        Check(inaccessible.Load() == null && inaccessible.ReadFailed && inaccessible.Find(other.Key) == null,
+            "Экраны · недоступный путь к файлу не разрешает переход на старый профиль");
+        string duplicate = JsonSerializer.Serialize(new { Version = 2, SelectedKey = key, Screens = new[] { saved, saved } });
+        File.WriteAllText(damaged, duplicate);
+        var invalid = new DisplayStore(damaged, legacy);
+        invalid.Save(choice);
+        Check(invalid.ReadFailed && invalid.Find(key) == null && invalid.Find(other.Key) == null &&
+            invalid.Load() == null && invalid.ReadFailed && File.ReadAllText(damaged) == duplicate,
+            "Экраны · повреждённый файл не заменяется первым сохранением, частичным списком или старой копией");
+        new DisplayStore(path).Save(null);
+        Check(verified.Load() == null && verified.Error == null && verified.Find(key) == null && verified.Find(other.Key) == other,
+            "Экраны · забывание при первом обращении удаляет только выбранный профиль");
 
         foreach (var (w, h) in new[]
         {
@@ -153,6 +188,38 @@ internal static partial class StudioCheck
         using (interrupted)
             Check(!interrupted.Tick() && !interrupted.Tick() && resets == 3,
                 "Монитор · вложенный Tick и поздний ответ после остановки не публикуются");
+    }
+}
+
+internal partial class AtlasWindow
+{
+    internal static DisplayChoice CheckDisplayReselection(string path, DisplayStore store, DisplayChoice fallback,
+        Action<bool, string> check)
+    {
+        var controller = new JungleController(new StudioDocument(), out _);
+        var window = new AtlasWindow(controller, isolated: true) { displayStore = store };
+        try
+        {
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                window.RememberTarget(fallback.Key);
+                window.UpdateOutput();
+                string notice = window.NoticeText.Text;
+                check(window.displayChoice == fallback && store.ReadFailed && store.Error != null &&
+                    notice.StartsWith(store.Error, StringComparison.Ordinal) && notice.Contains("не сохраняется") &&
+                    notice.Contains("«Обновить список»"),
+                    "Экраны · при повторном отказе Atlas предупреждает о временном выборе");
+            }
+            window.RememberTarget(fallback.Key);
+            window.UpdateOutput();
+            check(window.NoticeText.Text.Length == 0, "Экраны · при успешном чтении Atlas снимает предупреждение");
+            return window.displayChoice ?? throw new InvalidOperationException("Нет повторного выбора экрана");
+        }
+        finally
+        {
+            window.Close();
+            controller.ShutdownAsync().GetAwaiter().GetResult();
+        }
     }
 }
 #endif

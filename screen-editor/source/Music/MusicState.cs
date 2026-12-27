@@ -4,6 +4,7 @@ using System.Text;
 namespace JungleScreen;
 
 internal enum MusicStatus { Empty, Unavailable, Playing, Paused }
+internal enum MusicAccess { Off, Playback, Text, Artwork }
 
 // Only managed data crosses the boundary between the reader and the renderer.
 internal sealed class MusicCover(byte[] pixels)
@@ -86,8 +87,17 @@ internal sealed class MusicSelection
     internal void Invalidate() => Interlocked.Exchange(ref invalidated, 1);
 
     // Input starts with the OS-preferred session. Stable sorting preserves that tie-breaker.
-    internal async Task<MusicSnapshot> ReadAsync(IEnumerable<MusicCandidate> sessions, CancellationToken token)
+    internal async Task<MusicSnapshot> ReadAsync(IEnumerable<MusicCandidate> sessions, CancellationToken token,
+        MusicAccess access = MusicAccess.Artwork)
     {
+        if (access <= MusicAccess.Playback)
+        {
+            selected = null;
+            cached = null;
+            token.ThrowIfCancellationRequested();
+            return access == MusicAccess.Playback && sessions.Any(s => s.Playing)
+                ? new(MusicStatus.Playing) : MusicSnapshot.Empty;
+        }
         bool changed = Interlocked.Exchange(ref invalidated, 0) != 0;
         bool playing = false;
         foreach (var candidate in sessions.OrderByDescending(s => s.Playing))
@@ -128,6 +138,6 @@ internal sealed class MusicSelection
 
         selected = null;
         cached = null;
-        return MusicSnapshot.Empty;
+        return playing ? new(MusicStatus.Playing) : MusicSnapshot.Empty;
     }
 }

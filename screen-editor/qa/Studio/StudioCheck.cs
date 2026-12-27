@@ -1005,6 +1005,7 @@ internal static partial class StudioCheck
         CheckCougarPackets();
         CheckCougarTransport();
         CheckSensorGap();
+        CheckDataAccess();
         CheckMonitorRoutes();
         CheckThermalright(dir);
         CheckUniversalLayout(dir);

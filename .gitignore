@@ -7,3 +7,4 @@ artifacts/
 .env.*
 *.pfx
 *.pem
+*_wpftmp.csproj

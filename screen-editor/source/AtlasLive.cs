@@ -95,7 +95,7 @@ internal partial class AtlasWindow
         session.Reading = true;
         try
         {
-            var frame = controller.TakeMonitorFrame(session.Profile);
+            var frame = controller.TakeLiveFrame(session.Profile, session.Server);
             if (frame == null) return;
             try
             {
