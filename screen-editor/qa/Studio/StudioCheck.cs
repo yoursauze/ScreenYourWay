@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,8 +12,10 @@ using System.Windows.Threading;
 
 namespace JungleScreen;
 
-internal static class StudioCheck
+internal static partial class StudioCheck
 {
+    static partial void CheckMonitorRoutes();
+
     private static readonly List<string> checks = new();
     private static void Check(bool ok, string description)
     {
@@ -319,6 +323,504 @@ internal static class StudioCheck
         controller.SetPreviewMinimized(false);
     }
 
+    private static bool Rejects<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return true; }
+        return false;
+    }
+
+    private static void CheckDisplaySelection()
+    {
+        var hid = WindowsDeviceInterfaces.Hid;
+        var com = WindowsDeviceInterfaces.ComPort;
+        const string prefix = @"\\?\hid#vid_1d6b&pid_0126";
+        string path = prefix + $"#7&abc&0&0000#{hid:B}";
+        string other = path.Replace("abc", "def");
+        string collection = path.Replace("0126#", "0126&col01#");
+        string pm = $@"\\?\hid#vid_0416&pid_5302&mi_00#sample#{hid:B}";
+        string flow = $@"\\?\usb#vid_33c3&pid_7788#sample#{com:B}";
+        string v4 = flow.Replace("7788", "7792");
+        var panel = new JungleEndpoint(PanelKind.Cougar, path);
+        var choice = new DisplayChoice(panel.Key, 90, Fill: true);
+        Check(PanelAccess.Classify(hid, path.ToUpperInvariant()) == PanelKind.Cougar &&
+            panel.WithChoice(choice).Choice == choice && panel.Name.Contains("CFV235") &&
+            panel.Details.Contains("1920 × 462") && PanelAccess.Classify(com, path) == null &&
+            new JungleEndpoint(PanelKind.Cougar, other, choice).Choice != choice,
+            "COUGAR · только выбранный HID, ключ, поворот и заполнение");
+        string[] invalid = [prefix, prefix + "#", collection, path + "x", path.Replace("0126", "01260"),
+            path.Replace("0126", "8000"), path.Replace("0126#", "0126&mi_01#"),
+            path.Replace("7&abc&0&0000", ""), path.Replace("abc", @"..\abc"), path.Replace("abc", "a#b"),
+            path.Replace(hid.ToString("B"), com.ToString("B")), pm, flow];
+        Check(invalid.All(p => Rejects<NotSupportedException>(() => new JungleEndpoint(PanelKind.Cougar, p))) &&
+            !PanelAccess.Candidates(hid, [@"\\?\hid#vid_1234&pid_5678#x", collection]).Any(),
+            "COUGAR · отказ чужим, неполным и составным путям до открытия");
+        Check(new[] { path.ToUpperInvariant(), other, collection }.All(extra =>
+            PanelAccess.Candidates(hid, [path, extra, pm]).Single().Kind == PanelKind.Pm128),
+            "COUGAR · повтор, два пути и лишняя коллекция исключают вывод, PM128 остаётся");
+        var screens = PanelAccess.Candidates(com, [flow, v4]).Concat(PanelAccess.Candidates(hid, [pm, path]))
+            .Select(item => new JungleEndpoint(item.Kind, item.Path)).ToList();
+        var normal = DisplayInventory.Build([..screens], [], false, false, []);
+        var busy = DisplayInventory.Build([..screens], [], false, true, []);
+        Check(normal.Panels.Select(p => p.Kind).SequenceEqual([PanelKind.Flow, PanelKind.V4, PanelKind.Pm128, PanelKind.Cougar])
+            && busy.Panels.SequenceEqual(screens.Take(3)) && !busy.HostActive && busy.Notes.Count == 1
+            && DisplayInventory.Build(screens, [], true, false, []).HostActive &&
+            Rejects<DisplayInUseException>(() => PanelAccess.RequireAvailable(true)),
+            "COUGAR · отдельная блокировка редактором, общая блокировка USB и прежние три панели");
+        Check(MonitorCatalog.Eligible(false, 1, true, "second") && !MonitorCatalog.Eligible(true, 1, true, "main")
+            && !MonitorCatalog.Eligible(false, 2, true, "clone") && !MonitorCatalog.Eligible(false, 1, false, "lost")
+            && !MonitorCatalog.Eligible(false, 1, true, " "), "Монитор · отдельный доступный маршрут Windows");
+        int[] caps = [0x1d6b, 0x0126, 0xff00, 1, 1025, 1025];
+        static bool Supports(int[] c) => CougarDevice.SupportsHid(c[0], c[1], c[2], c[3], c[4], c[5]);
+        Check(Supports(caps) && Enumerable.Range(0, 6).All(i => !Supports(caps.Select((v, j) => i == j ? v - 1 : v).ToArray())),
+            "COUGAR · VID/PID, Usage Page, Usage и обе длины HID обязательны");
+    }
+
+    // Independent encoder for device replies. Do not use the code being tested to
+    // generate the expected length, checksum, escape sequences or block metadata.
+    private static byte[] Reply(int ack, string body, string status = "1 200", string extra = "", int lengthDelta = 0)
+    {
+        byte[] text = Encoding.UTF8.GetBytes(FormattableString.Invariant(
+            $"{status}\r\nAckNumber={ack}\r\n{extra}\r\n{body}"));
+        int length = text.Length + 5 + lengthDelta;
+        var data = new List<byte> { (byte)(length >> 8), (byte)length };
+        data.AddRange(text);
+        data.Add((byte)data.Sum(b => b));
+        var wire = new List<byte> { 0, 0x5a };
+        foreach (byte value in data)
+        {
+            if (value is 90 or 91) wire.AddRange([91, (byte)(value - 89)]);
+            else wire.Add(value);
+        }
+        wire.Add(90);
+        var result = new byte[1025];
+        wire.CopyTo(result);
+        return result;
+    }
+
+    private static void CheckCougarPackets()
+    {
+        const string ok = "{\"state\":\"success\"}";
+        var good = Reply(42, ok, extra: "ContentType=json\r\nContentLength=19\r\n");
+        CougarProtocol.ValidateReply(good, "transport", 42);
+        CougarProtocol.ValidateReply(Reply(0, ""), "blocks", 0);
+        CougarProtocol.ValidateReply(Reply(42, ""), "power", 42);
+        CougarProtocol.ValidateReply(Reply(42, ""), "all", 42);
+        CougarProtocol.ValidateReply(Reply(7, """{"OS":"Linux"}""", extra: "ContentType=json\r\nContentLength=14\r\n"), "conn", 7);
+        // These valid replies have checksum 0x5a and length 0x005b respectively.
+        var escapedChecksum = Reply(1019, """{"OS":"Linux","state":"success"}""");
+        var escapedLength = Reply(7, """{"OS":"Linux","model":"CFV235 Vision","width":1920,"height":462}""");
+        CougarProtocol.ValidateReply(escapedChecksum, "conn", 1019);
+        CougarProtocol.ValidateReply(escapedLength, "conn", 7);
+        int end = Array.LastIndexOf(escapedChecksum, (byte)0x5a);
+        Check(end >= 4 && escapedChecksum[end - 2] == 0x5b && escapedChecksum[end - 1] == 1 &&
+            escapedLength[2] == 0 && escapedLength[3] == 0x5b && escapedLength[4] == 2,
+            "COUGAR · экранирование контрольной суммы и длины корректных ответов conn");
+        CougarProtocol.ValidateReply(Reply(7, """{"OS":"Linux","State":"success","ok":true,"status":"ok"}"""), "conn", 7);
+        byte[] BadByte(int index, byte value) { var copy = good.ToArray(); copy[index] = value; return copy; }
+        byte[][] bad = [good[..^1], [..good, 0], BadByte(0, 1), BadByte(1, 0), BadByte(2, 91), BadByte(4, 2),
+            BadByte(Array.LastIndexOf(good, (byte)90), 0), BadByte(1024, 1), BadByte(5, 0x5b),
+            Reply(41, ok), Reply(42, ok, "1 400"), Reply(42, ok, "2 200"), Reply(42, ok, lengthDelta: 1),
+            Reply(42, ok, extra: "AckNumber=42\r\n"), Reply(42, ok, extra: "ContentLength=0\r\n"),
+            Reply(42, ok, extra: "ContentType=text\r\n"), Reply(42, "{"), Reply(42, "[]"), Reply(42, "{}"),
+            Reply(42, """{"status":"success","success":true}"""),
+            Reply(42, "{\"state\":\"failed\"}"), Reply(42, "{\"state\":\"failed\",\"state\":\"success\"}")];
+        Check(bad.All(r => Rejects<InvalidDataException>(() => CougarProtocol.ValidateReply(r, "transport", 42)))
+            && Rejects<InvalidDataException>(() => CougarProtocol.ValidateReply(good, "blocks", 0))
+            && Rejects<InvalidDataException>(() => CougarProtocol.ValidateReply(Reply(42, "{\"error\":1}"), "all", 42))
+            && Rejects<InvalidDataException>(() => CougarProtocol.ValidateReply(
+                Reply(42, """{"state":"success","Error":"refused"}"""), "power", 42))
+            && Rejects<InvalidDataException>(() => CougarProtocol.ValidateReply(Reply(42, ""), "transported", 42)),
+            "COUGAR · границы, экранирование, контрольная сумма, длины, код, AckNumber и JSON");
+        var block = new byte[1025];
+        CougarProtocol.WriteBlock(block, new byte[1000], 59, 256, 257, 1);
+        Check(block.AsSpan(0, 10).SequenceEqual(new byte[] { 0, 92, 3, 253, 59, 1, 1, 1, 0, 1 })
+            && Rejects<InvalidDataException>(() => CougarProtocol.WriteBlock(block, [1], 0, 0, 2, 1))
+            && Rejects<InvalidDataException>(() => CougarProtocol.WriteBlock(block, [1], 0, 1, 1, 1))
+            && Rejects<InvalidDataException>(() => CougarProtocol.WriteBlock(block, [1], 0, 0, 1, 3))
+            && Rejects<InvalidDataException>(() => CougarProtocol.WriteBlock(block, new byte[1001], 0, 0, 1, 1))
+            && Rejects<InvalidDataException>(() => CougarProtocol.Command("transport", 1, DateTimeOffset.UnixEpoch, new string('Z', 600))),
+            "COUGAR · старшие байты индекса и числа блоков, размер, формат и переполнение отчёта");
+    }
+
+    private sealed class PanelClock : TimeProvider
+    {
+        internal long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(12000 + Milliseconds);
+    }
+
+    private sealed class VirtualCougar : MemoryStream, IUsbSource
+    {
+        internal readonly List<string> Steps = [];
+        internal readonly TaskCompletionSource Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal string? Stall, Reject, RejectBody;
+        internal string Identity = "{\"OS\":\"Linux\"}";
+        internal string ConnectionHeaders = "";
+        internal bool Busy, Disposed;
+        internal int Writes, Jpegs, Overlays, States;
+        internal byte[]? Last;
+        private readonly List<byte> media = [];
+        private string? file;
+        private int size, second, previous;
+        private byte[]? pending;
+
+        public async Task<IDisplayDevice> ConnectAsync(CancellationToken token) =>
+            await CougarDevice.StartAsync(this, Guard, token).ConfigureAwait(false);
+        internal void Guard() => PanelAccess.RequireAvailable(Busy);
+
+        private static void Expect(bool condition)
+        {
+            if (!condition) throw new InvalidDataException("Сбой протокола виртуального HID COUGAR.");
+        }
+
+        private void Respond(string command, int ack)
+        {
+            Steps.Add(command);
+            var body = command == "conn" ? Identity : """{"state":"success"}""";
+            if (command == Reject && RejectBody != null) body = RejectBody;
+            pending = Reply(ack, body, command == Reject && RejectBody == null ? "1 400" : "1 200",
+                command == "conn" ? ConnectionHeaders : "");
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (pending == null) throw new InvalidDataException("Внеочередное чтение COUGAR.");
+            if (Stall == Steps[^1])
+            {
+                Waiting.TrySetResult();
+                return WaitAsync(token);
+            }
+            pending.CopyTo(buffer);
+            pending = null;
+            return ValueTask.FromResult(1025);
+        }
+
+        private static async ValueTask<int> WaitAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            Writes++;
+            var report = buffer.Span;
+            Expect(!Disposed && pending == null && report.Length == 1025 && report[0] == 0);
+            if (report[1] == 92)
+            {
+                int n = Math.Min(1000, size - media.Count);
+                Expect(file != null && n > 0 && report[4] == second &&
+                    BinaryPrimitives.ReadUInt16BigEndian(report[2..]) == n + 21 &&
+                    BinaryPrimitives.ReadUInt16BigEndian(report[5..]) == (size + 999) / 1000 &&
+                    BinaryPrimitives.ReadUInt16BigEndian(report[7..]) == media.Count / 1000 &&
+                    report[9] == (file.EndsWith(".osd", StringComparison.Ordinal) ? 2 : 1) &&
+                    !report[10..25].ContainsAnyExcept((byte)0) && !report[(25 + n)..].ContainsAnyExcept((byte)0));
+                media.AddRange(report.Slice(25, n).ToArray());
+                if (media.Count == size) Respond("blocks", 0);
+            }
+            else ReadCommand(report);
+            return ValueTask.CompletedTask;
+        }
+
+        private void ReadCommand(ReadOnlySpan<byte> report)
+        {
+            Expect(report[1] == 90);
+            var bytes = new List<byte>();
+            int i = 2;
+            for (; i < report.Length && report[i] != 90; i++)
+            {
+                if (report[i] == 91)
+                {
+                    Expect(++i < report.Length && report[i] is 1 or 2);
+                    bytes.Add((byte)(89 + report[i]));
+                }
+                else bytes.Add(report[i]);
+            }
+            Expect(i < report.Length && !report[(i + 1)..].ContainsAnyExcept((byte)0) &&
+                bytes.Count >= 3 && bytes[0] * 256 + bytes[1] == bytes.Count + 2 &&
+                (bytes.Sum(b => b) - bytes[^1]) % 256 == bytes[^1]);
+            string[] parts = Encoding.UTF8.GetString(bytes.ToArray(), 2, bytes.Count - 3).Split("\r\n\r\n");
+            string[] lines = parts[0].Split("\r\n");
+            string command = lines[0].Split(' ')[1];
+            Expect(parts.Length == 2 && lines[0] == (command == "all" ? "STATE all 1" : $"POST {command} 1")
+                && lines[1].StartsWith("SeqNumber=", StringComparison.Ordinal) && lines[2].StartsWith("Date=", StringComparison.Ordinal));
+            int sequence = int.Parse(lines[1][10..], CultureInfo.InvariantCulture);
+            long date = long.Parse(lines[2][5..], CultureInfo.InvariantCulture);
+            Expect(sequence > 0 && (previous == 0 || sequence == (previous == int.MaxValue - 1 ? 1 : previous + 1)));
+            previous = sequence;
+            if (command == "conn") Expect(lines.Length == 3 && parts[1] == "" && Steps.Count == 0);
+            else
+            {
+                Expect(lines.Length == 5 && lines[3] == "ContentType=json" &&
+                    lines[4] == FormattableString.Invariant($"ContentLength={Encoding.UTF8.GetByteCount(parts[1])}"));
+                var json = JsonSerializer.Deserialize<JsonElement>(parts[1]);
+                switch (command)
+                {
+                    case "power":
+                        Expect(Steps.SequenceEqual(["conn"]) && json.GetProperty("event").GetString() == "resume");
+                        break;
+                    case "transport":
+                        Expect(file == null && json.GetProperty("type").GetString() == "media");
+                        file = json.GetProperty("fileName").GetString();
+                        size = json.GetProperty("fileSize").GetInt32();
+                        second = DateTimeOffset.FromUnixTimeMilliseconds(date).Second;
+                        media.Clear();
+                        Expect(size > 0 && (file == "thermalright-screen.jpg" || file!.EndsWith(".osd", StringComparison.Ordinal)));
+                        break;
+                    case "transported":
+                        Expect(file != null && media.Count == size && json.GetProperty("md5").GetString() == "todo" &&
+                            json.GetProperty("fileName").GetString() == file);
+                        using (var stream = new MemoryStream(media.ToArray()))
+                        using (var image = new Bitmap(stream))
+                        {
+                            Expect(image.Width == 1920 && image.Height == 462);
+                            if (file!.EndsWith(".osd", StringComparison.Ordinal))
+                            {
+                                Expect(image.RawFormat.Guid == ImageFormat.Png.Guid && image.GetPixel(960, 231).A == 0 &&
+                                    image.GetPixel(0, 0).A == 0 && image.GetPixel(1919, 461).A == 0);
+                                Overlays++;
+                            }
+                            else
+                            {
+                                Expect(image.RawFormat.Guid == ImageFormat.Jpeg.Guid);
+                                Last = media.ToArray();
+                                Jpegs++;
+                            }
+                        }
+                        file = null;
+                        break;
+                    case "all":
+                        Expect(file == null && Overlays == 1 && Jpegs >= 1 && json.GetProperty("timestamp").GetInt64() == date &&
+                            json.GetProperty("fans").GetArrayLength() == 0 && json.GetProperty("network").GetProperty("upload").GetInt32() == 0 &&
+                            json.GetProperty("gpu").GetProperty("power").GetInt32() == 0);
+                        States++;
+                        break;
+                    default: throw new InvalidDataException("Неизвестная команда COUGAR.");
+                }
+            }
+            Respond(command, sequence + 1);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private static void CheckCougarTransport()
+    {
+        var profile = CougarDevice.Panel;
+        using var jpeg = new PanelJpeg();
+        using var source = new Bitmap(960, 480);
+        using (var g = Graphics.FromImage(source))
+        {
+            g.Clear(System.Drawing.Color.Red);
+            g.FillRectangle(System.Drawing.Brushes.Blue, 480, 0, 480, 480);
+        }
+        byte[] Encode(bool fill, int rotation)
+        {
+            using var frame = (Bitmap)source.Clone();
+            return jpeg.Encode(frame, profile with { Choice = new DisplayChoice(new string('F', 64), rotation, fill) }, 0)!;
+        }
+        bool Geometry(byte[] data, bool fill, int rotation)
+        {
+            using var stream = new MemoryStream(data);
+            using var image = new Bitmap(stream);
+            if (image.Width != 1920 || image.Height != 462) return false;
+            bool vertical = rotation is 90 or 270;
+            var first = vertical ? image.GetPixel(960, 100) : image.GetPixel(740, 230);
+            var last = vertical ? image.GetPixel(960, 360) : image.GetPixel(1180, 230);
+            return (image.GetPixel(10, 230).GetBrightness() > .1) == fill &&
+                (rotation >= 180 ? first.B > 220 && last.R > 220 : first.R > 220 && last.B > 220);
+        }
+        var fit = Encode(false, 0);
+        var fill = Encode(true, 180);
+        Check(profile.WireSize == new System.Drawing.Size(1920, 462) && profile.SendOnChange &&
+            !AdaptiveCanvas.Supports(profile with { Choice = new DisplayChoice(new string('F', 64)) }) &&
+            Geometry(fit, false, 0) && Geometry(fill, true, 180) && Geometry(Encode(false, 90), false, 90) &&
+            Geometry(Encode(false, 270), false, 270), "COUGAR · 1920×462, вписывание, заполнение и четыре поворота");
+        var clock = new PanelClock();
+        using var hid = new VirtualCougar { Identity = """{"OS":"Linux","sTaTe":"success","model":"CFV235"}""" };
+        using (var device = CougarDevice.StartAsync(hid, hid.Guard, default, clock).GetAwaiter().GetResult())
+        {
+            var wrong = jpeg.Encode(source, 88, profile.MaxJpegBytes)!;
+            Check(Rejects<ArgumentException>(() => device.SendAsync(wrong, default).GetAwaiter().GetResult()) &&
+                Rejects<ArgumentException>(() => device.SendAsync(fit[..^1], default).GetAwaiter().GetResult()) &&
+                Rejects<ArgumentException>(() => device.SendAsync(new byte[profile.MaxJpegBytes + 1], default).GetAwaiter().GetResult()) &&
+                hid.Steps.SequenceEqual(["conn", "power"]), "COUGAR · неверные геометрия, граница JPEG и размер до записи");
+            var media = new JungleController.MediaOutput(device);
+            bool Upload(byte[]? next) => media.UpdateAsync(next, default).GetAwaiter().GetResult();
+            Check(Upload(fit) && hid.Steps.SequenceEqual(["conn", "power", "transport", "blocks", "transported",
+                "transport", "blocks", "transported", "all"]) && fit.SequenceEqual(hid.Last!),
+                "COUGAR · JPEG собран побайтно, прозрачный PNG .osd и STATE подтверждены по порядку");
+            for (int i = 0; i < 60; i++)
+            {
+                clock.Milliseconds += 999;
+                if (device.NeedsKeepAlive) throw new InvalidOperationException("Ранний пакет удержания");
+                clock.Milliseconds++;
+                if (!device.NeedsKeepAlive) throw new InvalidOperationException("Пропущен пакет удержания");
+                if (Upload(i % 2 == 0 ? fit.ToArray() : null))
+                    throw new InvalidOperationException("Повторная загрузка неизменного JPEG");
+            }
+            Check(hid.States == 61 && hid.Jpegs == 1 && hid.Overlays == 1,
+                "COUGAR · 60 виртуальных секунд удержания без повторной загрузки фона и OSD");
+            Check(Upload(fill) && hid.Jpegs == 2 && hid.Overlays == 1 && hid.States == 62 && fill.SequenceEqual(hid.Last!),
+                "COUGAR · обновление сцены без второй очистки OSD");
+            hid.Busy = true;
+            clock.Milliseconds += 1000;
+            Check(Rejects<DisplayInUseException>(() => device.KeepAliveAsync(default).GetAwaiter().GetResult()) && hid.States == 62,
+                "COUGAR · служебная запись отменена при появлении другого владельца");
+        }
+        Check(hid.Disposed, "COUGAR · освобождение HID");
+
+        void RejectConnection<T>(string identity, string headers = "") where T : Exception
+        {
+            using var refused = new VirtualCougar { Identity = identity, ConnectionHeaders = headers };
+            if (!Rejects<T>(() =>
+            {
+                using var device = refused.ConnectAsync(default).GetAwaiter().GetResult();
+                device.SendAsync(fit, default).GetAwaiter().GetResult();
+            }) || !refused.Disposed || refused.Writes != 1 || !refused.Steps.SequenceEqual(["conn"]) ||
+                refused.Jpegs != 0 || refused.Overlays != 0 || refused.States != 0)
+                throw new InvalidOperationException($"COUGAR · ожидался отказ после единственного conn для {identity}, " +
+                    $"записей {refused.Writes}, команды {string.Join(", ", refused.Steps)}");
+        }
+        string[] unsupportedProfiles =
+        [
+            """{"state":"success"}""",
+            """{"os":"Linux"}""",
+            """{"OS":"Other"}""",
+            """{"OS":{"name":"Linux"}}""",
+            """{"OS":"Linux","model":"Other"}""",
+            """{"OS":"Linux","model":{"name":"CFV235","state":"failed"}}""",
+            """{"OS":"Linux","height":480}""",
+            """{"OS":"Linux","width":960}""",
+            """{"OS":"Linux","width":"1920"}""",
+            """{"OS":"Linux","height":[462]}"""
+        ];
+        foreach (var identity in unsupportedProfiles)
+            RejectConnection<NotSupportedException>(identity);
+        Check(true, "COUGAR · неизвестные ОС, модель и геометрия без resume");
+        string[] invalidReplies =
+        [
+            """{"OS":"Linux","O\u017f":{"error_message":"unsupported model"}}""",
+            """{"OS":"Linux","\u017ftate":"success"}""",
+            """{"OS":"Linux","state":"success","error_message":"unsupported model"}""",
+            """{"OS":"Linux","state":"success","error_code":3}""",
+            """{"OS":"Linux","State":"success","ERROR-MESSAGE":"unsupported model"}""",
+            """{"OS":"Linux","eRrOr\u005fCoDe":3}""",
+            """{"OS":"Linux","state.success":true}""",
+            """{"OS":"Linux","state":"success","result":{"state":"failed"}}""",
+            """{"OS":"Linux","details":[{"error_message":"unsupported model"}],"ok":true}""",
+            """{"OS":"Linux","state":"success","tag":{"status":"failed"}}""",
+            """{"OS":"Linux","tag":"Z["}""",
+            """{"OS":"Linux","tag":"unsupported model"}""",
+            """{"OS":"Linux","ok":"true"}""",
+            """{"OS":"Linux","status":["ok"]}""",
+            """{"OS":"Linux","state":"success","status":"unknown"}""",
+            """{"OS":"Linux","state":"success","success":true}""",
+            """{"OS":"Linux","state":"success","extra":null}""",
+            """{"OS":"Linux","unknown":true}""",
+            """{"OS":"Linux","model":"CFV235","mo\u0064el":"CFV235"}""",
+            """{"OS":"Linux","State":"failed","error":"unsupported model"}""",
+            """{"OS":"Linux","State":"failed"}""",
+            """{"OS":"Linux","state":"failed"}""",
+            """{"OS":"Linux","STATE":"unknown"}""",
+            """{"OS":"Linux","\u0053tate":"failed"}""",
+            """{"OS":"Linux","state ":"failed"}""",
+            """{"OS":"Linux","sTaTe":false}""",
+            """{"OS":"Linux","STATE":null}""",
+            """{"OS":"Linux","State":{"value":"success"}}""",
+            """{"OS":"Linux","error":"unsupported model"}""",
+            """{"OS":"Linux","state":"success","ERROR":1}""",
+            """{"OS":"Linux","state":"success","Err":"unsupported model"}""",
+            """{"OS":"Linux","state":"success","success":false}""",
+            """{"OS":"Linux","state":"success","OK":false}""",
+            """{"OS":"Linux","state":"success","Status":"failed"}""",
+            """{"OS":"Linux","Error":{"code":3},"State":"success"}""",
+            """{"OS":"Linux","errorCode":3}""",
+            """{"OS":"Linux","ErrorMessage":"unsupported model"}""",
+            """{"OS":"Linux","errors":["unsupported model"]}""",
+            """{"OS":"Linux","state":"failed","State":"success"}""",
+            """{"OS":"Linux","state":"success","state":"success"}""",
+            """{"OS":"Linux","os":"Other"}""",
+            """{"OS":"Linux","Model":"Other","model":"CFV235"}"""
+        ];
+        foreach (var identity in invalidReplies)
+            RejectConnection<InvalidDataException>(identity);
+        RejectConnection<InvalidDataException>("""{"OS":"Linux","state":"success"}""", "ErrorMessage=unsupported model\r\n");
+        RejectConnection<InvalidDataException>("""{"OS":"Linux"}""", "Unknown=1\r\n");
+        Check(true, "COUGAR · отказ или неоднозначный conn закрывает HID после одного запроса без resume, JPEG, OSD и STATE");
+        (string Reason, string? Body)[] failures =
+        [
+            ("1 400", null),
+            ("error_message", """{"state":"success","error_message":"unsupported model"}"""),
+            ("error_code", """{"state":"success","error_code":3}"""),
+            ("вложенный отказ", """{"state":"success","details":[{"Error\u005fMessage":"refused"}]}""")
+        ];
+        foreach (string step in new[] { "power", "transport", "blocks", "transported", "all" })
+        foreach (var (reason, body) in failures)
+        {
+            using var refused = new VirtualCougar { Reject = step, RejectBody = body };
+            Check(Rejects<InvalidDataException>(() =>
+            {
+                using var device = refused.ConnectAsync(default).GetAwaiter().GetResult();
+                device.SendAsync(fit, default).GetAwaiter().GetResult();
+            }) && refused.Disposed && refused.Steps[^1] == step, $"COUGAR · остановка при отказе {step} ({reason})");
+        }
+        var silent = new VirtualCougar { Stall = "conn" };
+        var elapsed = Stopwatch.StartNew();
+        Check(Rejects<TimeoutException>(() => silent.ConnectAsync(default).WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult())
+            && silent.Disposed && elapsed.Elapsed >= TimeSpan.FromSeconds(2.8) && silent.Writes == 1 &&
+            silent.Steps.SequenceEqual(["conn"]) && silent.Jpegs == 0 && silent.Overlays == 0 && silent.States == 0,
+            "COUGAR · таймаут ответа, закрытие без повторной отправки");
+    }
+
+    private static void CheckCougarSession(JungleController controller, string dir)
+    {
+        controller.SetPreviewMinimized(true);
+        var timeout = TimeSpan.FromSeconds(6);
+        try
+        {
+            var hid = new VirtualCougar();
+            controller.ConnectUsbAsync(hid).WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(SpinWait.SpinUntil(() => controller.Delivered >= 2, timeout) && controller.UsbConnected,
+                "COUGAR · два новых подтверждённых кадра настоящей сцены при скрытом окне");
+            controller.DisconnectUsbAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(hid.Disposed && hid.Jpegs == controller.Delivered && hid.Overlays == 1 &&
+                !controller.HasUsbSession && controller.OutputFailure == null, "COUGAR · штатное отключение контроллера");
+            File.WriteAllBytes(Path.Combine(dir, "Cougar-wire.jpg"), hid.Last!);
+            var rejected = new VirtualCougar { Reject = "blocks" };
+            controller.ConnectUsbAsync(rejected).WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(SpinWait.SpinUntil(() => !controller.HasUsbSession, timeout) && rejected.Disposed &&
+                controller.OutputFailure is InvalidDataException && controller.Delivered == 0 &&
+                rejected.Steps.SequenceEqual(["conn", "power", "transport", "blocks"]),
+                "COUGAR · отказ блоков закрывает сеанс до применения файла и не увеличивает счётчик");
+            var waiting = new VirtualCougar { Stall = "all" };
+            controller.ConnectUsbAsync(waiting).WaitAsync(timeout).GetAwaiter().GetResult();
+            waiting.Waiting.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            controller.DisconnectUsbAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(waiting.Disposed && controller.Delivered == 0 && !controller.HasUsbSession && controller.OutputFailure == null,
+                "COUGAR · отмена во время STATE, незавершённый кадр не засчитан");
+            var opening = new VirtualCougar { Stall = "conn" };
+            var connection = controller.ConnectUsbAsync(opening);
+            opening.Waiting.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            controller.DisconnectUsbAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+            Check(connection.IsCanceled && opening.Disposed && opening.Steps.SequenceEqual(["conn"]) &&
+                !controller.HasUsbSession && controller.OutputFailure == null, "COUGAR · отмена подключения до resume");
+        }
+        finally
+        {
+            controller.DisconnectUsbAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+            controller.SetPreviewMinimized(false);
+        }
+    }
+
     private static void CheckBridge(JungleController controller)
     {
         using var listener = StudioBridge.Listen(controller);
@@ -414,7 +916,11 @@ internal static class StudioCheck
     internal static int Run(string dir)
     {
         Directory.CreateDirectory(dir);
+        CheckDisplaySelection();
+        CheckCougarPackets();
+        CheckCougarTransport();
         CheckSensorGap();
+        CheckMonitorRoutes();
         var doc = new StudioDocument();
         Check(StudioCatalog.Validate(doc) == null, "Обе стартовые раскладки допустимы");
         Check(StudioLayers.Keys.All(StudioCatalog.Keys.Contains) &&
@@ -530,6 +1036,7 @@ internal static class StudioCheck
             Capture(controller, dir, "work");
             Check(!controller.HasUsbSession && controller.Delivered == 0, "Физический вывод не запускался");
             CheckOutputs(controller, dir);
+            CheckCougarSession(controller, dir);
             int changes = 0;
             controller.DocumentChanged += () => Interlocked.Increment(ref changes);
             var baseline = controller.Document;

@@ -1,23 +1,36 @@
 using System.ComponentModel;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using Screen = System.Windows.Forms.Screen;
+
 namespace JungleScreen;
 
 internal sealed record DisplayMonitor(string Key, string Name, string Details, Screen Screen, uint Rotation)
 {
     internal bool SameRoute(DisplayMonitor other) => Key == other.Key && Rotation == other.Rotation
-        && Screen.DeviceName == other.Screen.DeviceName && Screen.Bounds == other.Screen.Bounds;
+        && MonitorCatalog.Desktop.From(Screen).Matches(MonitorCatalog.Desktop.From(other.Screen));
 }
-
 
 internal static class MonitorCatalog
 {
+    private static readonly StringComparer GdiNames = StringComparer.OrdinalIgnoreCase;
+
+    internal readonly record struct Desktop(string DeviceName, bool Primary, Rectangle Bounds)
+    {
+        internal static Desktop From(Screen screen) => new(screen.DeviceName, screen.Primary, screen.Bounds);
+        internal bool Matches(Desktop other) => GdiNames.Equals(DeviceName, other.DeviceName)
+            && Bounds == other.Bounds && Primary == other.Primary;
+    }
+
+    internal sealed record TargetName(string Friendly, string DevicePath);
+    internal sealed record Match(int ScreenIndex, string Key, string Name, string Details, uint Rotation);
+
     // CCD structures for the x64 Windows SDK. No SetDisplayConfig, handles or device IO.
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    private struct Key { public long Adapter; public uint Id; }
+    internal readonly record struct Key(long Adapter, uint Id);
 
     [StructLayout(LayoutKind.Explicit, Size = 72)]
-    private struct PathInfo
+    internal struct PathInfo
     {
         [FieldOffset(0)] public Key Source;
         [FieldOffset(20)] public Key Target;
@@ -68,7 +81,6 @@ internal static class MonitorCatalog
         return info.Name;
     }
 
-
     [StructLayout(LayoutKind.Sequential, Pack = 4, CharSet = CharSet.Unicode)]
     private struct MonitorName
     {
@@ -86,27 +98,74 @@ internal static class MonitorCatalog
     internal static bool Eligible(bool primary, int targets, bool available, string? devicePath) =>
         !primary && targets == 1 && available && !string.IsNullOrWhiteSpace(devicePath);
 
+    private static TargetName GetTargetName(Key key)
+    {
+        var info = new MonitorName { Type = 2, Size = (uint)Marshal.SizeOf<MonitorName>(), Target = key,
+            Friendly = "", DevicePath = "" };
+        int code = DisplayConfigGetDeviceInfo(ref info);
+        if (code != 0) throw new Win32Exception(code);
+        return new(info.Friendly, info.DevicePath);
+    }
+
+    private static T? ReadName<T>(Key key, Func<Key, T> read) where T : class
+    {
+        try { return read(key); }
+        catch (Win32Exception) { return null; } // A single CCD endpoint can disappear mid-query.
+    }
+
+    // DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY (wingdi.h). Indirect wired does not imply USB.
+    private static string Connector(int technology) => technology switch
+    {
+        5 => "HDMI",
+        10 => "DP",
+        11 => "eDP",
+        15 => "Miracast",
+        16 => "Непрямой проводной",
+        17 => "Виртуальный",
+        18 => "DP USB tunnel",
+        _ => "Windows"
+    };
+
+    private static bool ValidBounds(Rectangle bounds) =>
+        bounds.Width > 0 && bounds.Height > 0 &&
+        (long)bounds.X + bounds.Width <= int.MaxValue && (long)bounds.Y + bounds.Height <= int.MaxValue &&
+        !bounds.Contains(0, 0);
+
+    internal static Match[] SelectRoutes(PathInfo[] paths, Desktop[] screens,
+        Func<Key, string> sourceName, Func<Key, TargetName> targetName)
+    {
+        // Count every active branch before filtering. A failed target cannot turn a clone into a single display.
+        var sources = paths.GroupBy(p => p.Source).ToLookup(g => ReadName(g.Key, sourceName), GdiNames);
+        var desktops = screens.ToLookup(s => s.DeviceName, GdiNames);
+        var targets = paths.Select(p => p.Target).Distinct().ToDictionary(k => k, k => ReadName(k, targetName));
+        var devicePaths = paths.ToLookup(p => targets[p.Target]?.DevicePath, StringComparer.OrdinalIgnoreCase);
+        var monitors = new List<Match>();
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var screen = screens[i];
+            var bounds = screen.Bounds;
+            if (string.IsNullOrWhiteSpace(screen.DeviceName) || !ValidBounds(bounds)
+                || desktops[screen.DeviceName].Count() != 1) continue;
+            var matches = sources[screen.DeviceName];
+            if (matches.Count() != 1) continue;
+            var routes = matches.Single();
+            var path = routes.First();
+            var info = targets[path.Target];
+            if (info == null || !Eligible(screen.Primary, routes.Count(), path.Available != 0, info.DevicePath)
+                || devicePaths[info.DevicePath].Count() != 1 || path.Rotation is < 1 or > 4) continue;
+            string name = string.IsNullOrWhiteSpace(info.Friendly) ? "Монитор" : info.Friendly.Trim();
+            monitors.Add(new(i, DisplayChoice.KeyFor("win", info.DevicePath), name,
+                $"{Connector(path.Technology)} · {bounds.Width} × {bounds.Height}", path.Rotation));
+        }
+        return monitors.ToArray();
+    }
+
     internal static DisplayMonitor[] Discover()
     {
-        var routes = Paths().ToLookup(p => GdiName(p.Source), StringComparer.OrdinalIgnoreCase);
-        var monitors = new List<DisplayMonitor>();
-        foreach (var screen in Screen.AllScreens)
-        {
-            var paths = routes[screen.DeviceName].ToArray();
-            if (screen.Primary || paths.Length != 1 || screen.Bounds.Contains(0, 0)) continue;
-            var path = paths[0];
-            var info = new MonitorName { Type = 2, Size = (uint)Marshal.SizeOf<MonitorName>(), Target = path.Target,
-                Friendly = "", DevicePath = "" };
-            int code = DisplayConfigGetDeviceInfo(ref info);
-            if (code != 0) continue;
-            if (!Eligible(screen.Primary, paths.Length, path.Available != 0, info.DevicePath)) continue;
-            string connector = path.Technology switch { 5 => "HDMI", 10 => "DP", 16 => "USB", _ => "Windows" };
-            string name = string.IsNullOrWhiteSpace(info.Friendly) ? "Монитор" : info.Friendly.Trim();
-            var bounds = screen.Bounds;
-            if (bounds.Width < 1 || bounds.Height < 1 || path.Rotation is < 1 or > 4) continue;
-            monitors.Add(new(DisplayChoice.KeyFor("win", info.DevicePath), name,
-                $"{connector} · {bounds.Width} × {bounds.Height}", screen, path.Rotation));
-        }
-        return monitors.Where(m => monitors.Count(n => n.Key == m.Key) == 1).ToArray();
+        var paths = Paths();
+        var screens = Screen.AllScreens;
+        var desktops = screens.Select(Desktop.From).ToArray();
+        return SelectRoutes(paths, desktops, GdiName, GetTargetName)
+            .Select(m => new DisplayMonitor(m.Key, m.Name, m.Details, screens[m.ScreenIndex], m.Rotation)).ToArray();
     }
 }

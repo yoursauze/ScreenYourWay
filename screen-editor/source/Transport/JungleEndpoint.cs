@@ -15,11 +15,14 @@ internal static class PanelAccess
 {
     // Do not race a running host for a free port, even between its reconnect attempts.
     // Unknown clients are protected by exclusive opens, with no shared or reset fallback.
-    internal static bool HostActive()
+    internal static bool HostActive() => AnyRunning("ThermalrightScreen", "CpuScreen", "TRCC");
+    internal static bool CougarHostActive() => AnyRunning("COUGAR LCD Editor", "StartCLE");
+
+    private static bool AnyRunning(params string[] names)
     {
         try
         {
-            foreach (string name in new[] { "ThermalrightScreen", "CpuScreen", "TRCC" })
+            foreach (string name in names)
             {
                 Process[] processes = Process.GetProcessesByName(name);
                 foreach (Process process in processes) process.Dispose();
@@ -49,17 +52,36 @@ internal static class PanelAccess
         if (bus == WindowsDeviceInterfaces.Hid)
         {
             if (path.StartsWith(@"\\?\hid#vid_0416&pid_5302&mi_00#", StringComparison.OrdinalIgnoreCase)) return PanelKind.Pm128;
-            if (WindowsDeviceInterfaces.PathMatches(path, @"\\?\hid#vid_1d6b&pid_0126")) return PanelKind.Cougar;
+            if (CougarDevice.MatchesPath(path)) return PanelKind.Cougar;
             if (WindowsDeviceInterfaces.PathMatches(path, @"\\?\hid#vid_0416&pid_8001")) return PanelKind.Numeric;
         }
         return null;
     }
 
-    internal static IEnumerable<(PanelKind Kind, string Path)> Present(Guid bus)
+    internal static IEnumerable<(PanelKind Kind, string Path)> Present(Guid bus, List<string>? notes = null)
     {
         string prefix = bus == WindowsDeviceInterfaces.ComPort ? @"\\?\usb" : @"\\?\hid";
-        foreach (var path in WindowsDeviceInterfaces.GetPaths(bus, prefix))
-            if (Classify(bus, path) is { } kind) yield return (kind, path);
+        return Candidates(bus, WindowsDeviceInterfaces.GetPaths(bus, prefix), notes);
+    }
+
+    // Count the entire VID/PID family before discarding unknown interfaces. A second
+    // collection or a duplicate must not make the remaining path look unambiguous.
+    internal static IEnumerable<(PanelKind Kind, string Path)> Candidates(Guid bus,
+        IEnumerable<string> paths, List<string>? notes = null)
+    {
+        var all = paths.ToArray();
+        int cougarCount = bus == WindowsDeviceInterfaces.Hid ? all.Count(CougarDevice.SameFamily) : 0;
+        if (cougarCount > 1) notes?.Add("Несколько интерфейсов COUGAR. Подключение исключено.");
+        foreach (var group in all.GroupBy(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            if (Classify(bus, group.Key) is not { } kind) continue;
+            if (kind != PanelKind.Numeric && group.Count() != 1)
+            {
+                notes?.Add("Неоднозначные интерфейсы USB исключены.");
+                continue;
+            }
+            if (kind != PanelKind.Cougar || cougarCount == 1) yield return (kind, group.Key);
+        }
     }
 }
 
@@ -74,6 +96,7 @@ internal sealed class JungleEndpoint : IUsbSource
         PanelKind.Flow => "Jungle Pro Flow 360",
         PanelKind.V4 => "Interstellar V4 LCD",
         PanelKind.Pm128 => "Thermalright PM128",
+        PanelKind.Cougar => CougarDevice.Name,
         _ => throw new NotSupportedException()
     };
     internal string Details => Kind switch
@@ -81,12 +104,13 @@ internal sealed class JungleEndpoint : IUsbSource
         PanelKind.Flow => "USB · 960 × 480 · до 30 кадр/с",
         PanelKind.V4 => "USB · круг 360 × 360 · до 4 кадр/с",
         PanelKind.Pm128 => "USB HID · 480 × 1280 · до 22 кадр/с",
+        PanelKind.Cougar => "USB HID · 1920 × 462 · JPEG · до 1 кадра/с",
         _ => throw new NotSupportedException()
     };
 
     internal JungleEndpoint(PanelKind kind, string path, DisplayChoice? choice = null)
     {
-        if (kind is not (PanelKind.Flow or PanelKind.V4 or PanelKind.Pm128)
+        if (kind is not (PanelKind.Flow or PanelKind.V4 or PanelKind.Pm128 or PanelKind.Cougar)
             || PanelAccess.Classify(BusFor(kind), path) != kind)
             throw new NotSupportedException("Неизвестный интерфейс дисплея.");
         Kind = kind;
@@ -96,35 +120,44 @@ internal sealed class JungleEndpoint : IUsbSource
     }
 
     private static Guid BusFor(PanelKind kind) =>
-        kind == PanelKind.Pm128 ? WindowsDeviceInterfaces.Hid : WindowsDeviceInterfaces.ComPort;
+        kind is PanelKind.Pm128 or PanelKind.Cougar ? WindowsDeviceInterfaces.Hid : WindowsDeviceInterfaces.ComPort;
 
     internal JungleEndpoint WithChoice(DisplayChoice choice) => new(Kind, path, choice);
 
     internal static IReadOnlyList<JungleEndpoint> Discover() =>
         new[] { WindowsDeviceInterfaces.ComPort, WindowsDeviceInterfaces.Hid }
-            .SelectMany(PanelAccess.Present)
-            .Where(item => item.Kind is PanelKind.Flow or PanelKind.V4 or PanelKind.Pm128)
+            .SelectMany(bus => PanelAccess.Present(bus))
+            .Where(item => item.Kind != PanelKind.Numeric)
+            .Where(item => item.Kind != PanelKind.Cougar || !PanelAccess.CougarHostActive())
             .Select(item => new JungleEndpoint(item.Kind, item.Path)).ToArray();
+
+    private void RequireSelected()
+    {
+        PanelAccess.RequireAvailable(PanelAccess.HostActive() ||
+            Kind == PanelKind.Cougar && PanelAccess.CougarHostActive());
+        if (PanelAccess.Present(BusFor(Kind)).Count(p => p.Kind == Kind &&
+            string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase)) != 1)
+            throw new IOException("Выбранный интерфейс исчез или неоднозначен.");
+    }
 
     public async Task<IDisplayDevice> ConnectAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        PanelAccess.RequireAvailable(PanelAccess.HostActive());
-        if (PanelAccess.Present(BusFor(Kind)).Count(p => p.Kind == Kind &&
-            string.Equals(p.Path, path, StringComparison.OrdinalIgnoreCase)) != 1)
-            throw new IOException("Выбранный интерфейс исчез.");
+        RequireSelected();
         token.ThrowIfCancellationRequested();
         IDisplayDevice device = Kind switch
         {
             PanelKind.Flow => await JungleLeopardDevice.ConnectAsync(path, token).ConfigureAwait(false),
             PanelKind.V4 => await InterstellarV4Device.ConnectAsync(path, token).ConfigureAwait(false),
             PanelKind.Pm128 => await ThermalrightPm128Device.ConnectAsync(path, token).ConfigureAwait(false),
+            PanelKind.Cougar => await CougarDevice.ConnectAsync(path, RequireSelected, token).ConfigureAwait(false),
             _ => throw new NotSupportedException()
         };
         try
         {
             token.ThrowIfCancellationRequested();
-            PanelAccess.RequireAvailable(PanelAccess.HostActive());
+            if (Kind == PanelKind.Cougar) RequireSelected();
+            else PanelAccess.RequireAvailable(PanelAccess.HostActive());
             return new ActivePanel(device, Choice);
         }
         catch { device.Dispose(); throw; }
@@ -142,7 +175,8 @@ internal sealed class JungleEndpoint : IUsbSource
             get
             {
                 // Also surrender the exclusive handle when a higher-priority host starts mid-stream.
-                if (Environment.TickCount64 >= nextCheck)
+                // COUGAR also checks the path and its own editor during long uploads.
+                if (device is not CougarDevice && Environment.TickCount64 >= nextCheck)
                 {
                     PanelAccess.RequireAvailable(PanelAccess.HostActive());
                     nextCheck = Environment.TickCount64 + 1000;
@@ -161,6 +195,7 @@ internal sealed record DisplayProfile(string Name, string? Firmware, Size Native
     RotateFlipType Rotation, int RecommendedFps, int MaxJpegBytes, int JpegQuality, bool IsRound = false)
 {
     internal DisplayChoice? Choice { get; init; }
+    internal bool SendOnChange { get; init; }
     internal Size WireSize => Rotation is RotateFlipType.Rotate90FlipNone or RotateFlipType.Rotate270FlipNone
         ? new(NativeSize.Height, NativeSize.Width) : NativeSize;
 }

@@ -12,7 +12,7 @@
     <SelfContained>true</SelfContained>
     <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">8.0.31</RuntimeFrameworkVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.3.0-rc.7</Version>
+    <Version>0.3.0-rc.8.dev</Version>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <AssemblyName>ScreenEditor</AssemblyName>
@@ -27,6 +27,7 @@
     <PackageReference Include="Raylib-cs" Version="8.1.0" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
     <Compile Include="../qa/Studio/StudioCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="StudioCheck.cs" />
+    <Compile Include="../qa/Studio/MonitorCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="MonitorCheck.cs" />
     <None Update="assets/presentmon/PresentMon-2.3.1-x64.exe;assets/presentmon/LICENSE.txt"
           TargetPath="presentmon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />

@@ -14,11 +14,9 @@ internal sealed record DisplayInventory(List<JungleEndpoint> Panels, DisplayMoni
         {
             try
             {
-                foreach (var (kind, path) in PanelAccess.Present(bus))
+                foreach (var (kind, path) in PanelAccess.Present(bus, notes))
                 {
-                    if (kind == PanelKind.Cougar)
-                        notes.Add("1D6B:0126 · возможный COUGAR. Загрузка клипов недоступна.");
-                    else if (kind == PanelKind.Numeric)
+                    if (kind == PanelKind.Numeric)
                         notes.Add("0416:8001 · возможный MC-3. Числовой индикатор без вывода сцены.");
                     else
                         panels.Add(new(kind, path));
@@ -34,12 +32,21 @@ internal sealed record DisplayInventory(List<JungleEndpoint> Panels, DisplayMoni
         {
             notes.Add("Не удалось проверить маршруты Windows. Доступны только USB-дисплеи.");
         }
+        bool cougarBusy = panels.Any(x => x.Kind == PanelKind.Cougar) && PanelAccess.CougarHostActive();
+        bool blocked = panels.Count > 0 && PanelAccess.HostActive();
+        return Build(panels, monitors, blocked, cougarBusy, notes);
+    }
+
+    internal static DisplayInventory Build(List<JungleEndpoint> panels, DisplayMonitor[] monitors,
+        bool blocked, bool cougarBusy, List<string> notes)
+    {
+        if (cougarBusy && panels.RemoveAll(x => x.Kind == PanelKind.Cougar) != 0)
+            notes.Add("COUGAR занят другой программой.");
         if (panels.GroupBy(x => x.Key).Any(g => g.Count() > 1))
         {
             notes.Add("Неоднозначные интерфейсы USB исключены.");
             panels = panels.GroupBy(x => x.Key).Where(g => g.Count() == 1).Select(g => g.First()).ToList();
         }
-        bool blocked = panels.Count > 0 && PanelAccess.HostActive();
         return new(panels, monitors, blocked, notes.Distinct().ToList());
     }
 }

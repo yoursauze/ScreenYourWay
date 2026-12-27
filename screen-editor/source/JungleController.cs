@@ -197,15 +197,37 @@ internal sealed partial class JungleController
             (float?)sample.Reading.LoadPercent, sample.TemperatureSource);
     }
 
+    // A media panel stores the last acknowledged JPEG. Keep that state local to
+    // one connection so reconnecting always uploads the scene and clears the OSD.
+    internal sealed class MediaOutput(IDisplayDevice device)
+    {
+        private byte[]? lastUpload;
+
+        internal async Task<bool> UpdateAsync(byte[]? packet, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (packet != null && (lastUpload == null || !packet.AsSpan().SequenceEqual(lastUpload)))
+            {
+                await device.SendPreparedAsync(packet, token).ConfigureAwait(false);
+                lastUpload = packet;
+                return true;
+            }
+            if (device.NeedsKeepAlive) await device.KeepAliveAsync(token).ConfigureAwait(false);
+            return false;
+        }
+    }
+
     private async Task SendFramesAsync(IUsbSource endpoint, UsbSession session)
     {
         CancellationToken token = session.Stop.Token;
         try
         {
             using var device = await endpoint.ConnectAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             DisplayProfile profile = device.Profile;
             bool adaptive = AdaptiveCanvas.Supports(profile);
-            SetUsbStatus($"USB · подключён · прошивка {profile.Firmware}");
+            SetUsbStatus(profile.Firmware is null ? $"USB · подключён · {profile.Name}"
+                : $"USB · подключён · прошивка {profile.Firmware}");
             session.Connected.TrySetResult();
 
             using var jpeg = new PanelJpeg();
@@ -215,13 +237,14 @@ internal sealed partial class JungleController
             long frame = scene.LastFrameNumber, sent = 0, dropped = 0;
             StudioLayout? sentLayout = null;
             SceneOptions? sentSettings = null;
+            var media = profile.SendOnChange ? new MediaOutput(device) : null;
             while (!token.IsCancellationRequested)
             {
                 // This probe can enumerate other hosts. Read the scene after the probe,
                 // and after serial activation, which can take another 100 ms.
                 bool refresh = device.NeedsKeepAlive;
                 if (scene.Failure is { } failure) throw failure;
-                if (refresh && (!device.RepeatsLastFrame ||
+                if (refresh && media == null && (!device.RepeatsLastFrame ||
                     ReferenceEquals(sentLayout, Layout) && ReferenceEquals(sentSettings, Options)))
                     await device.KeepAliveAsync(token).ConfigureAwait(false);
                 SceneOptions current = Options;
@@ -231,26 +254,39 @@ internal sealed partial class JungleController
                 using Bitmap? bitmap = adaptive ? scene.TakePanelFrame(profile, current) : OutputFrame(frame, out number);
                 if (bitmap is null)
                 {
+                    if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
                     await Frames.WaitForOutputAsync(TimeSpan.FromSeconds(1d / fps), token).ConfigureAwait(false);
                     continue;
                 }
                 else
                 {
                     if (!ReferenceEquals(current, Options) || !ReferenceEquals(layout, Layout))
+                    {
+                        if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
                         continue;
+                    }
                     frame = number;
                     // Adaptive frames already belong exclusively to this consumer.
                     if (!adaptive) JungleFramePixels.DetachForEncoding(bitmap);
                     byte[]? packet = adaptive ? jpeg.Encode(bitmap, profile.JpegQuality, profile.MaxJpegBytes)
                         : jpeg.Encode(bitmap, profile, current.Rotation);
-                    if (packet is null)
-                        dropped++;
-                    else
+                    if (packet is null) dropped++;
+                    if (scene.Failure is { } fault) throw fault;
+                    if (!ReferenceEquals(current, Options) || !ReferenceEquals(layout, Layout))
                     {
-                        if (scene.Failure is { } fault) throw fault;
-                        if (!ReferenceEquals(current, Options) || !ReferenceEquals(layout, Layout))
-                            continue;
+                        if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
+                        continue;
+                    }
+                    bool uploaded = false;
+                    if (media != null)
+                        uploaded = await media.UpdateAsync(packet, token).ConfigureAwait(false);
+                    else if (packet != null)
+                    {
                         await device.SendPreparedAsync(packet, token).ConfigureAwait(false);
+                        uploaded = true;
+                    }
+                    if (uploaded)
+                    {
                         sentLayout = layout;
                         sentSettings = current;
                         sent++;
@@ -260,6 +296,7 @@ internal sealed partial class JungleController
                     SetUsbStatus($"USB · цель {fps} кадр/с · отправлено {sent}{skipped}");
                 }
 
+                if (profile.SendOnChange) next = clock.Elapsed;
                 next += TimeSpan.FromSeconds(1d / fps);
                 TimeSpan remaining = next - clock.Elapsed;
                 if (remaining > TimeSpan.Zero)
