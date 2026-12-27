@@ -18,6 +18,22 @@ try {
     $project = 'screen-editor/source/ScreenEditor.csproj'
     $version = ([xml](Get-Content $project -Raw -Encoding UTF8)).Project.PropertyGroup.Version
     if ($version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') { throw 'Unexpected release version' }
+    $manifest = [xml](Get-Content 'screen-editor/source/app.manifest' -Raw -Encoding UTF8)
+    $winVersion = ($version -split '-', 2)[0] + '.0'
+    if ($manifest.assembly.assemblyIdentity.version -cne $winVersion) {
+        throw "Expected $winVersion in app.manifest"
+    }
+    foreach ($guide in 'README.md', 'screen-editor/README.md', 'screen-editor/source/README.txt',
+                        'docs/START.md', 'docs/HELP.md', 'docs/DISPLAY-DEVELOPMENT.md', 'docs/VALIDATION.md') {
+        $text = Get-Content -LiteralPath $guide -Raw -Encoding UTF8
+        if ($text -cnotmatch ('(?<![\d.])' + [regex]::Escape($version) + '(?!\d|\.\d|-rc)')) {
+            throw "Missing version $version in $guide"
+        }
+        foreach ($link in [regex]::Matches($text, '/thermalright-cpu-screen/releases/(?:tag|download)/v([\w.-]+)|ScreenEditor-([\w.-]+)-(?:source|win-x64)\.zip')) {
+            $linkedVersion = $link.Groups[1].Value + $link.Groups[2].Value
+            if ($linkedVersion -cne $version) { throw "Stale release link or filename in $guide" }
+        }
+    }
     $prefix = "ScreenEditor-$version"
     $dir = Join-Path (Get-Location) "artifacts/$prefix-$($commit.Substring(0,8))"
     if (Test-Path -LiteralPath $dir) { throw "Output already exists: $dir" }
