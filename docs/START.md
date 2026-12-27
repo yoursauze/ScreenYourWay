@@ -6,7 +6,7 @@
 
 ## Загрузка и проверка ZIP
 
-Войдите в GitHub с учётной записью, у которой есть доступ к приватному репозиторию. Откройте [выпуск v0.1.1](https://github.com/yoursauze/thermalright-cpu-screen/releases/tag/v0.1.1) и разверните **Assets**.
+Для скачивания вход в GitHub не нужен. Откройте [выпуск v0.1.1](https://github.com/yoursauze/ScreenYourWay/releases/tag/v0.1.1) и разверните **Assets**.
 
 | Что вы хотите сделать | Какой файл скачать |
 |---|---|

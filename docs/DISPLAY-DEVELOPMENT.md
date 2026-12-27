@@ -162,7 +162,7 @@
 
 ## Критерии проверки
 
-В [выпуске v0.1.1](https://github.com/yoursauze/thermalright-cpu-screen/releases/tag/v0.1.1) для запуска предназначен `ScreenEditor-0.1.1-win-x64.zip`, для сборки и программных проверок — `ScreenEditor-0.1.1-source.zip`. [Инструкция по сборке](BUILD.md) · [Измерения нагрузки и ограничения](VALIDATION.md)
+В [выпуске v0.1.1](https://github.com/yoursauze/ScreenYourWay/releases/tag/v0.1.1) для запуска предназначен `ScreenEditor-0.1.1-win-x64.zip`, для сборки и программных проверок — `ScreenEditor-0.1.1-source.zip`. [Инструкция по сборке](BUILD.md) · [Измерения нагрузки и ограничения](VALIDATION.md)
 
 В прямом USB-режиме свёрнутый редактор отрисовывает кадры по запросу панели. Для локальной страницы оставьте редактор запущенным. Адрес перестаёт действовать после остановки.
 

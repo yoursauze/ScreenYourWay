@@ -20,8 +20,8 @@ ScreenEditor 0.1.1 · Редактор экрана для Windows x64
 
 Проверка ZIP и распаковка
 -------------------------
-В приватном репозитории GitHub откройте выпуск v0.1.1 → Assets.
-https://github.com/yoursauze/thermalright-cpu-screen/releases/tag/v0.1.1
+На GitHub откройте выпуск v0.1.1 → Assets.
+https://github.com/yoursauze/ScreenYourWay/releases/tag/v0.1.1
 
   ScreenEditor-0.1.1-win-x64.zip   Готовая программа для Windows x64
   ScreenEditor-0.1.1-source.zip    Исходники для самостоятельной сборки

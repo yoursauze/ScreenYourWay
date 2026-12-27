@@ -29,7 +29,7 @@ try {
         if ($text -cnotmatch ('(?<![\d.])' + [regex]::Escape($version) + '(?!\d|\.\d|-rc)')) {
             throw "Missing version $version in $guide"
         }
-        foreach ($link in [regex]::Matches($text, '/thermalright-cpu-screen/releases/(?:tag|download)/v([\w.-]+)|ScreenEditor-([\w.-]+)-(?:source|win-x64)\.zip')) {
+        foreach ($link in [regex]::Matches($text, '/ScreenYourWay/releases/(?:tag|download)/v([\w.-]+)|ScreenEditor-([\w.-]+)-(?:source|win-x64)\.zip')) {
             $linkedVersion = $link.Groups[1].Value + $link.Groups[2].Value
             if ($linkedVersion -cne $version) { throw "Stale release link or filename in $guide" }
         }
@@ -62,7 +62,7 @@ try {
     }
     $guide = Join-Path $bin 'docs/DISPLAY-DEVELOPMENT.md'
     $text = [IO.File]::ReadAllText($guide).Replace('](../screen-editor/',
-        "](https://github.com/yoursauze/thermalright-cpu-screen/blob/$commit/screen-editor/")
+        "](https://github.com/yoursauze/ScreenYourWay/blob/$commit/screen-editor/")
     [IO.File]::WriteAllText($guide, $text)
     $buildGuide = Join-Path $bin 'docs/BUILD.md'
     $text = [IO.File]::ReadAllText($buildGuide).Replace('](../screen-editor/source/', '](../')
