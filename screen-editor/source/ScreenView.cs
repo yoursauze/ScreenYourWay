@@ -13,10 +13,13 @@ internal sealed class ScreenView : Window
 {
     private readonly Screen screen;
     private readonly DisplayMonitor? route;
+    private readonly MonitorOutput? output;
     private readonly Image image;
     private EventWaitHandle? reservation;
     private bool finished, positioned;
+    private volatile bool topologyChanged;
     internal bool LostDisplay { get; private set; }
+    internal bool HasFrame => image.Visibility == Visibility.Visible;
 
     internal ScreenView(Screen target, ImageSource source, bool external)
         : this(target, source, null, null)
@@ -24,16 +27,15 @@ internal sealed class ScreenView : Window
         if (external) throw new InvalidOperationException("Нужен проверенный маршрут Windows.");
     }
 
-    internal ScreenView(DisplayMonitor target, ImageSource source, DisplayChoice choice)
-        : this(target.Screen, source, target, choice)
-    {
-        if (!choice.Valid || choice.Key != target.Key) throw new InvalidOperationException("Проверьте выбранный экран.");
-    }
+    internal ScreenView(DisplayMonitor target, DisplayChoice choice, JungleController controller)
+        : this(target.Screen, null, target, new MonitorOutput(MonitorCatalog.Desktop.From(target.Screen),
+            target.Key, choice, controller.OutputFrame, controller.TakeMonitorFrame, controller.ForgetMonitorFrame)) { }
 
-    private ScreenView(Screen screen, ImageSource source, DisplayMonitor? target, DisplayChoice? choice)
+    private ScreenView(Screen screen, ImageSource? source, DisplayMonitor? target, MonitorOutput? output)
     {
         this.screen = screen;
         route = target;
+        this.output = output;
         Title = route != null ? "Редактор экрана · Вывод" : "Редактор экрана · Просмотр";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -42,13 +44,13 @@ internal sealed class ScreenView : Window
         ShowActivated = route == null;
         image = new Image
         {
-            Source = source,
+            Source = output?.Buffer ?? source,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Stretch = choice?.Fill == true ? Stretch.UniformToFill : Stretch.Uniform,
+            Stretch = output?.Scaling ?? Stretch.Uniform,
             Visibility = route == null ? Visibility.Visible : Visibility.Hidden
         };
-        if (choice is { Rotation: not 0 }) image.LayoutTransform = new RotateTransform(choice.Rotation);
+        if (output is { ViewRotation: not 0 }) image.LayoutTransform = new RotateTransform(output.ViewRotation);
         Content = new Grid { ClipToBounds = true, Children = { image } };
         KeyDown += (_, e) => { if (e.Key is Key.Escape or Key.F11) Close(); };
         MouseDoubleClick += (_, _) => Close();
@@ -60,14 +62,18 @@ internal sealed class ScreenView : Window
         Closed += (_, _) =>
         {
             finished = true;
+            if (topologyChanged && route != null) LostDisplay = true;
             SystemEvents.DisplaySettingsChanged -= TopologyChanged;
+            output?.Dispose();
             reservation?.Dispose();
         };
     }
 
-    internal void ShowFrame()
+    internal void Tick()
     {
-        if (!finished) image.Visibility = Visibility.Visible;
+        if (finished || !positioned || topologyChanged) return;
+        if (output?.Tick() == true && !finished && !topologyChanged)
+            image.Visibility = Visibility.Visible;
     }
 
     internal void Open()
@@ -86,10 +92,11 @@ internal sealed class ScreenView : Window
             var bounds = screen.Bounds;
             bool Position() => SetWindowPos(handle, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0x14);
 
-            if (!Position() || !IsPresent()) throw new InvalidOperationException("Проверьте выбранный монитор.");
+            if (!Position() || !IsPresent() || topologyChanged || finished)
+                throw new InvalidOperationException("Проверьте выбранный монитор.");
             Show();
             // The first cross-monitor placement can trigger a DPI change.
-            if (!Position() || !IsPresent() || !OnScreen())
+            if (finished || !Position() || !IsPresent() || !OnScreen() || topologyChanged)
                 throw new InvalidOperationException("Проверьте выбранный монитор.");
             positioned = true;
         }
@@ -111,8 +118,12 @@ internal sealed class ScreenView : Window
         ? MonitorCatalog.Discover().Any(route.SameRoute)
         : Screen.AllScreens.Any(s => s.DeviceName == screen.DeviceName && s.Bounds == screen.Bounds);
 
-    private void TopologyChanged(object? sender, EventArgs e) =>
+    private void TopologyChanged(object? sender, EventArgs e)
+    {
+        // The system notification may precede the dispatcher callback by a frame.
+        topologyChanged = true;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, new Action(LoseDisplay));
+    }
 
     private void LoseDisplay()
     {

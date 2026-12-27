@@ -37,6 +37,8 @@ internal sealed partial class JungleController
     internal string? SaveError => Volatile.Read(ref saveError);
     internal void TryWeather(string? key) => scene.TryWeather(key);
     internal Bitmap? OutputFrame(long known, out long frame) => scene.CopyLatest(known, out frame, true);
+    internal Bitmap? TakeMonitorFrame(DisplayProfile profile) => scene.TakePanelFrame(profile, Options);
+    internal void ForgetMonitorFrame() => scene.ForgetPanel();
 
     internal JungleController(SceneOptions? temporary = null, CpuTelemetry? sensorSource = null)
         : this(temporary, sensorSource, SettingsDirectory) { }
@@ -226,8 +228,9 @@ internal sealed partial class JungleController
             token.ThrowIfCancellationRequested();
             DisplayProfile profile = device.Profile;
             bool adaptive = AdaptiveCanvas.Supports(profile);
-            SetUsbStatus(profile.Firmware is null ? $"USB · подключён · {profile.Name}"
-                : $"USB · подключён · прошивка {profile.Firmware}");
+            var identity = $"{profile.Name} · {profile.NativeSize.Width} × {profile.NativeSize.Height}";
+            if (profile.Firmware is { Length: > 0 }) identity += $" · прошивка {profile.Firmware}";
+            SetUsbStatus($"USB · подключён · {identity}");
             session.Connected.TrySetResult();
 
             using var jpeg = new PanelJpeg();
@@ -293,7 +296,7 @@ internal sealed partial class JungleController
                         Interlocked.Exchange(ref delivered, sent);
                     }
                     string skipped = dropped == 0 ? "" : $" · JPEG вне лимита {dropped}";
-                    SetUsbStatus($"USB · цель {fps} кадр/с · отправлено {sent}{skipped}");
+                    SetUsbStatus($"USB · {identity} · цель {fps} кадр/с · отправлено {sent}{skipped}");
                 }
 
                 if (profile.SendOnChange) next = clock.Elapsed;

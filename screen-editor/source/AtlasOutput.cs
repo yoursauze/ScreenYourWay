@@ -24,7 +24,7 @@ internal partial class AtlasWindow
     private bool scanning, pollingDisplays, changing, hostActive;
     private IUsbSource? expectedSource;
     private string? outputError;
-    private bool OutputActive => monitor != null || controller.HasUsbSession || changing;
+    private bool OutputActive => monitor != null || controller.HasUsbSession || changing || exporting != null;
     private bool PreviewOnly => isolated || controller.IsDemo;
     private bool UsbBlocked => hostActive && selected?.Usb is JungleEndpoint;
 
@@ -132,10 +132,15 @@ internal partial class AtlasWindow
 
         string state, action;
         bool canCancel = changing && usb && !controller.UsbConnected && controller.UsbBusy;
-        if (controller.SceneFailure != null) (state, action) = ("Сцена недоступна", "Нет кадра");
+        if (controller.SceneFailure != null)
+        {
+            exporting?.Cancel();
+            (state, action) = ("Сцена недоступна", "Нет кадра");
+        }
+        else if (exporting != null) (state, action) = ("Экспорт файла…", "Подождите");
         else if (scanning) (state, action) = ("Идёт поиск…", "Поиск…");
         else if (changing) (state, action) = canCancel ? ("Проверяем профиль…", "Отменить") : ("Завершаем…", "Подождите");
-        else if (monitor != null) (state, action) = ("Идёт показ", "Остановить");
+        else if (monitor != null) (state, action) = (monitor.HasFrame ? "Идёт показ" : "Ждём первый кадр…", "Остановить");
         else if (usb) (state, action) = (controller.Delivered > 0 ? "Идёт передача" : "Ждём первый кадр…", "Отключить");
         else if (recovery.Waiting) (state, action) = ("Ждём экран", "Отменить");
         else if (UsbBlocked) (state, action) = ("USB занят", "Выбрать экран");
@@ -151,8 +156,8 @@ internal partial class AtlasWindow
         Status.Foreground = outputError == null && !UsbBlocked ? (sending ? Paint("#90DCB5") : Muted) : Danger;
         ConnectText.Text = action;
         ConnectIcon.Source = Pic(sending || recovery.Waiting ? "CircleStop" : outputError != null ? "RefreshCw" : "Plug", dark: true);
-        Connect.IsEnabled = controller.SceneFailure == null && !scanning && (!changing || canCancel);
-        Target.IsEnabled = !scanning && !changing;
+        Connect.IsEnabled = exporting == null && controller.SceneFailure == null && !scanning && (!changing || canCancel);
+        Target.IsEnabled = exporting == null && !scanning && !changing;
         AutomationProperties.SetName(Target, Device.Text + " · " + state);
         AutomationProperties.SetName(Connect, action);
         NoticeText.Text = controller.SceneFailure?.Message ?? outputError ?? displayStore?.Error ?? "";
@@ -166,6 +171,8 @@ internal partial class AtlasWindow
         {
             DisplayInUseException or UnauthorizedAccessException or IOException { InnerException: UnauthorizedAccessException or IOException } =>
                 "Экран занят или доступ запрещён. Управление остаётся у другой программы.",
+            NotSupportedException pm when pm.Message.StartsWith("Не подтверждён профиль Thermalright PM ", StringComparison.Ordinal) =>
+                pm.Message,
             InvalidDataException or NotSupportedException => "Проверьте совместимость модели и прошивки дисплея.",
             TimeoutException => "Экран не ответил. Проверьте подключение USB.",
             OperationCanceledException => null,
@@ -177,12 +184,23 @@ internal partial class AtlasWindow
 
     private void ShowTargets()
     {
+        if (exporting != null || closed) return;
+        bool fromExport = PopupBody.Children.OfType<ExportForm>().Any();
         OpenPopup("Выберите экран", 540);
         bool locked = OutputActive;
         if (PreviewOnly)
-            PopupBody.Children.Add(Paragraph("В демо доступен только предпросмотр. Поиск устройств и вывод отключены."));
+            PopupBody.Children.Add(Paragraph("В демо доступны предпросмотр и экспорт. Поиск устройств и прямой вывод отключены."));
         else if (hostActive)
             PopupBody.Children.Add(Paragraph("Запущена другая программа управления. Для USB она имеет приоритет."));
+        var export = MakeButton("Экспорт для ПО СЖО · PNG или GIF", ShowExport);
+        export.Margin = new Thickness(2, 2, 2, 8);
+        export.Background = Sand;
+        export.Foreground = Rust;
+        var reason = ExportBlock;
+        export.IsEnabled = reason == null;
+        PopupBody.Children.Add(export);
+        if (reason != null) PopupBody.Children.Add(Paragraph(reason));
+        if (fromExport) export.Focus();
         if (!PreviewOnly && targets.Count == 0)
             PopupBody.Children.Add(Paragraph("Нет подходящих USB-дисплеев или отдельных мониторов в режиме «Расширить»."));
         if (selected == null && displayChoice != null)
@@ -225,26 +243,16 @@ internal partial class AtlasWindow
         }
         if (selected?.Key is { } selectedKey && !PreviewOnly && !UsbBlocked)
         {
-            var choice = CurrentChoice(selectedKey);
             PopupBody.Children.Add(Paragraph("Поворот для этого экрана" +
                 (selected.Usb != null ? $" · общий поворот USB {Options.Rotation}°" : "")));
-            var angles = new UniformGrid { Rows = 1, Columns = 4 };
-            foreach (int angle in new[] { 0, 90, 180, 270 })
-            {
-                var b = MakeButton(angle + "°", () => { Remember(choice with { Rotation = angle }); ShowTargets(); });
-                b.IsEnabled = !locked;
-                PickMix(b, choice.Rotation == angle);
-                angles.Children.Add(b);
-            }
+            bool supportsAuto = SupportsAuto(selected.Desktop != null, (selected.Usb as JungleEndpoint)?.Kind);
+            var (angles, modes) = FormatButtons(CurrentChoice(selectedKey), supportsAuto, locked, Remember);
             PopupBody.Children.Add(angles);
-            bool supportsAuto = selected.Usb is JungleEndpoint { Kind: PanelKind.V4 or PanelKind.Pm128 };
-            PopupBody.Children.Add(FormatButtons(choice, supportsAuto, locked, value =>
-            {
-                Remember(value);
-                ShowTargets();
-            }));
-            if (supportsAuto)
-                PopupBody.Children.Add(Paragraph("Адаптация под панель меняет размещение виджетов."));
+            PopupBody.Children.Add(modes);
+            if (selected.Desktop is { } desktop && MonitorOutput.AdaptiveSize(desktop.Screen.Bounds.Size) == null)
+                PopupBody.Children.Add(Paragraph("Сторона кадра меньше 160 пикселей. На этом мониторе «Авто» работает как «Вписать»."));
+            else if (supportsAuto)
+                PopupBody.Children.Add(Paragraph("«Авто» размещает виджеты по форме экрана. «Вписать» сохраняет всю сцену."));
         }
         foreach (var note in displayNotes) PopupBody.Children.Add(Paragraph(note));
         if (!PreviewOnly)
@@ -280,31 +288,45 @@ internal partial class AtlasWindow
         }
     }
 
-    private static UniformGrid FormatButtons(DisplayChoice choice, bool supportsAuto, bool locked, Action<DisplayChoice> set)
+    internal static bool SupportsAuto(bool desktop, PanelKind? panel) =>
+        desktop || panel is not (null or PanelKind.Flow or PanelKind.Numeric);
+
+    internal static (UniformGrid Angles, UniformGrid Modes) FormatButtons(DisplayChoice choice, bool supportsAuto,
+        bool locked, Action<DisplayChoice> set)
     {
         bool auto = supportsAuto && choice.Adaptive && !choice.Fill;
+        var angles = new UniformGrid { Rows = 1, Columns = 4 };
         var modes = new UniformGrid { Rows = 1, Columns = supportsAuto ? 3 : 2, Margin = new Thickness(0, 6, 0, 0) };
-        void Mode(string caption, bool active, DisplayChoice value)
+        // Keep focus and scroll position when switching, including rapid keyboard changes.
+        void Option(UniformGrid group, string caption, bool active, Func<DisplayChoice, DisplayChoice> update)
         {
-            var button = MakeButton(caption, () => set(value));
+            var button = MakeButton(caption, () =>
+            {
+                if (locked) return;
+                choice = update(choice);
+                set(choice);
+                foreach (Button option in group.Children) PickMix(option, Equals(option.Content, caption));
+            });
             button.IsEnabled = !locked;
-            if (supportsAuto) button.Padding = new Thickness(4, 7, 4, 7);
+            if (group == modes && supportsAuto) button.Padding = new Thickness(4, 7, 4, 7);
             PickMix(button, active);
-            modes.Children.Add(button);
+            group.Children.Add(button);
         }
-        if (supportsAuto) Mode("Авто", auto, choice with { Adaptive = true, Fill = false });
-        Mode(supportsAuto ? "Вписать" : "Вписать целиком", !auto && !choice.Fill,
-            choice with { Adaptive = !supportsAuto && choice.Adaptive, Fill = false });
-        Mode(supportsAuto ? "С обрезкой" : "Заполнить с обрезкой", choice.Fill,
-            choice with { Adaptive = !supportsAuto && choice.Adaptive, Fill = true });
-        return modes;
+        foreach (int angle in new[] { 0, 90, 180, 270 })
+            Option(angles, angle + "°", choice.Rotation == angle, current => current with { Rotation = angle });
+        if (supportsAuto) Option(modes, "Авто", auto, current => current with { Adaptive = true, Fill = false });
+        Option(modes, supportsAuto ? "Вписать" : "Вписать целиком", !auto && !choice.Fill,
+            current => current with { Adaptive = !supportsAuto && current.Adaptive, Fill = false });
+        Option(modes, supportsAuto ? "С обрезкой" : "Заполнить с обрезкой", choice.Fill,
+            current => current with { Adaptive = !supportsAuto && current.Adaptive, Fill = true });
+        return (angles, modes);
     }
 
     private async void ConnectClick(object sender, RoutedEventArgs e) => await SwitchOutputAsync();
 
     private async Task SwitchOutputAsync()
     {
-        if (scanning || closed) return;
+        if (exporting != null || scanning || closed) return;
         if (changing)
         {
             if (controller.HasUsbSession && !controller.UsbConnected)
@@ -342,26 +364,30 @@ internal partial class AtlasWindow
         if (selected.Key is { } key) Remember(CurrentChoice(key));
         if (selected.Desktop is { } display)
         {
-            var view = new ScreenView(display, outputBuffer, CurrentChoice(display.Key));
-            outputFrame = 0;
-            monitor = view;
-            view.Closed += (_, _) =>
+            ScreenView? view = null;
+            try
             {
-                monitor = null;
-                if (closed) return;
-                if (view.LostDisplay)
+                view = new ScreenView(display, CurrentChoice(display.Key), controller);
+                monitor = view;
+                view.Closed += (_, _) =>
                 {
-                    selected = null;
-                    outputError = "Набор мониторов изменился. Проверьте экран и возобновите показ.";
-                    nextDisplayScan = 0;
-                }
-                UpdateDemand();
-                UpdateOutput();
-            };
-            try { view.Open(); }
+                    if (monitor != view) return;
+                    monitor = null;
+                    if (closed) return;
+                    if (view.LostDisplay)
+                    {
+                        selected = null;
+                        outputError = "Набор мониторов изменился. Проверьте экран и возобновите показ.";
+                        nextDisplayScan = 0;
+                    }
+                    UpdateDemand();
+                    UpdateOutput();
+                };
+                view.Open();
+            }
             catch (InvalidOperationException)
             {
-                monitor = null;
+                if (monitor == view) monitor = null;
                 outputError = "Монитор недоступен. Обновите список экранов.";
             }
             UpdateDemand();

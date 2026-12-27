@@ -15,6 +15,12 @@ namespace JungleScreen;
 internal static partial class StudioCheck
 {
     static partial void CheckMonitorRoutes();
+    static partial void CheckThermalright(string dir);
+    static partial void CheckUniversalLayout(string dir);
+    static partial void CheckMonitorOutput(string dir);
+    static partial void CheckCorsair(string dir);
+    static partial void CheckPanelExport(string dir);
+    static partial void CheckExportUi(string dir);
 
     private static readonly List<string> checks = new();
     private static void Check(bool ok, string description)
@@ -321,6 +327,81 @@ internal static partial class StudioCheck
             controller.ActiveTriggers.Length == 0 && ReferenceEquals(controller.Layout, initial.Work),
             "Демо-правило удалено, исходная раскладка восстановлена");
         controller.SetPreviewMinimized(false);
+        CheckLiveLayouts(controller, dir);
+        CheckLiveExport(controller, dir);
+    }
+
+    private static void CheckLiveExport(JungleController controller, string dir)
+    {
+        var target = new DisplayProfile("Windows", null, new(480, 480), RotateFlipType.RotateNoneFlipNone,
+            10, 0, 0, IsRound: true) { Choice = new DisplayChoice(new string('D', 64)) };
+        var path = Path.Combine(dir, $"Live-480-{Guid.NewGuid():N}.gif");
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var task = PanelExport.SaveAsync(path, target, controller.TakeMonitorFrame, cancel.Token);
+            while (!task.IsCompleted)
+            {
+                Pump();
+                Thread.Sleep(10);
+                cancel.Token.ThrowIfCancellationRequested();
+            }
+            task.GetAwaiter().GetResult();
+            using var file = File.OpenRead(path);
+            var frames = new GifBitmapDecoder(file, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+            Check(frames.Count == 20 && frames.All(f => f.PixelWidth == 480 && f.PixelHeight == 480),
+                "Экспорт живой сцены СЖО · 20 кадров в GIF 480×480");
+        }
+        finally { controller.ForgetMonitorFrame(); }
+    }
+
+    // Use real widgets and the renderer's mailbox, without opening a display.
+    private static void CheckLiveLayouts(JungleController controller, string dir)
+    {
+        var choice = new DisplayChoice(new string('C', 64));
+        var profiles = new DisplayProfile[]
+        {
+            new("Windows", null, new(1080, 1920), RotateFlipType.RotateNoneFlipNone, 30, 0, 0),
+            new("Windows", null, new(1920, 1080), RotateFlipType.RotateNoneFlipNone, 30, 0, 0),
+            new("Windows", null, new(1920, 462), RotateFlipType.RotateNoneFlipNone, 30, 0, 0),
+            new("LCD", null, new(480, 480), RotateFlipType.RotateNoneFlipNone, 15, 128000, 84, IsRound: true),
+            new("LCD", null, new(320, 240), RotateFlipType.Rotate90FlipNone, 10, 64000, 84)
+        };
+        try
+        {
+            foreach (var target in profiles)
+            {
+                var profile = target with { Choice = choice };
+                var size = target.NativeSize;
+                string label = $"{profile.Name}-{size.Width}x{size.Height}";
+                Bitmap? frame = null;
+                var watch = Stopwatch.StartNew();
+                while (frame == null && watch.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    if (controller.SceneFailure is { } failure) throw failure;
+                    frame = controller.TakeMonitorFrame(profile);
+                    if (frame == null) Thread.Sleep(10);
+                }
+                using (frame)
+                {
+                    if (frame == null || frame.Size != profile.WireSize)
+                        throw new InvalidOperationException($"Не получен кадр {label}");
+                    if (profile.MaxJpegBytes > 0)
+                    {
+                        using var codec = new PanelJpeg();
+                        var bytes = codec.Encode(frame, profile.JpegQuality, profile.MaxJpegBytes)
+                            ?? throw new InvalidDataException(label);
+                        JpegFrame.Validate(bytes, profile);
+                    }
+                    if (profile.Rotation == RotateFlipType.Rotate90FlipNone)
+                        frame.RotateFlip(RotateFlipType.Rotate270FlipNone);
+                    frame.Save(Path.Combine(dir, label + ".png"), ImageFormat.Png);
+                    Check(frame.Size == size && frame.GetPixel(size.Width / 2, size.Height / 2).GetBrightness() > .01,
+                        label + " · живая сцена после смены геометрии");
+                }
+            }
+        }
+        finally { controller.ForgetMonitorFrame(); }
     }
 
     private static bool Rejects<T>(Action action) where T : Exception
@@ -641,7 +722,8 @@ internal static partial class StudioCheck
         var fit = Encode(false, 0);
         var fill = Encode(true, 180);
         Check(profile.WireSize == new System.Drawing.Size(1920, 462) && profile.SendOnChange &&
-            !AdaptiveCanvas.Supports(profile with { Choice = new DisplayChoice(new string('F', 64)) }) &&
+            AdaptiveCanvas.Supports(profile with { Choice = new DisplayChoice(new string('F', 64)) }) &&
+            !AdaptiveCanvas.Supports(profile with { Choice = new DisplayChoice(new string('F', 64)) { Adaptive = false } }) &&
             Geometry(fit, false, 0) && Geometry(fill, true, 180) && Geometry(Encode(false, 90), false, 90) &&
             Geometry(Encode(false, 270), false, 270), "COUGAR · 1920×462, вписывание, заполнение и четыре поворота");
         var clock = new PanelClock();
@@ -921,6 +1003,12 @@ internal static partial class StudioCheck
         CheckCougarTransport();
         CheckSensorGap();
         CheckMonitorRoutes();
+        CheckThermalright(dir);
+        CheckUniversalLayout(dir);
+        CheckMonitorOutput(dir);
+        CheckCorsair(dir);
+        CheckPanelExport(dir);
+        CheckExportUi(dir);
         var doc = new StudioDocument();
         Check(StudioCatalog.Validate(doc) == null, "Обе стартовые раскладки допустимы");
         Check(StudioLayers.Keys.All(StudioCatalog.Keys.Contains) &&

@@ -5,7 +5,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using System.Drawing.Imaging;
 using Image = System.Windows.Controls.Image;
 using Brush = System.Windows.Media.Brush;
 using Screen = System.Windows.Forms.Screen;
@@ -19,9 +18,8 @@ internal partial class AtlasWindow : Window
     private readonly PreviewDispatch previewDispatch;
     private readonly DispatcherTimer frameTimer = new(DispatcherPriority.Background);
     private readonly DispatcherTimer hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(185) };
-    private readonly WriteableBitmap previewBuffer = NewBuffer();
-    private readonly WriteableBitmap outputBuffer = NewBuffer();
-    private long knownFrame, outputFrame, nextStatus;
+    private readonly WriteableBitmap previewBuffer = MonitorOutput.NewBuffer(JungleSceneService.NativeSize);
+    private long knownFrame, nextStatus;
     private string? pendingHover, activeHover;
     private bool closed, paused, small;
     private SceneOptions Options => controller.Options;
@@ -157,18 +155,11 @@ internal partial class AtlasWindow : Window
         WidgetHint.Visibility = width < 280 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static WriteableBitmap NewBuffer() => new(960,480,96,96,PixelFormats.Bgr32,null);
-
-    private bool Present(WriteableBitmap destination, ref long last, bool committed = false)
+    private bool PresentPreview()
     {
-        long number;
-        using var bitmap = committed ? controller.OutputFrame(last, out number) : controller.CopyLatest(last, out number);
-        if (bitmap == null) return false;
-        var data = bitmap.LockBits(new System.Drawing.Rectangle(0,0,960,480), ImageLockMode.ReadOnly,
-            System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-        try { destination.WritePixels(new Int32Rect(0,0,960,480), data.Scan0, data.Stride*480, data.Stride); }
-        finally { bitmap.UnlockBits(data); }
-        last = number;
+        using var bitmap = controller.CopyLatest(knownFrame, out long number);
+        if (bitmap == null || !MonitorOutput.WriteFrame(previewBuffer, bitmap)) return false;
+        knownFrame = number;
         return true;
     }
 
@@ -176,8 +167,8 @@ internal partial class AtlasWindow : Window
     {
         if (closed) return;
         if (!paused && (WindowState != WindowState.Minimized || fullscreen != null) &&
-            Present(previewBuffer, ref knownFrame)) Loading.Visibility = Visibility.Collapsed;
-        if (monitor != null && Present(outputBuffer, ref outputFrame, true)) monitor.ShowFrame();
+            PresentPreview()) Loading.Visibility = Visibility.Collapsed;
+        monitor?.Tick();
         long now = Environment.TickCount64;
         if (now < nextStatus) return;
         nextStatus = now + 250;

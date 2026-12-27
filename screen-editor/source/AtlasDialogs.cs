@@ -145,7 +145,7 @@ internal partial class AtlasWindow
         }
         Setting("Целевая частота отправки по USB",[15,22,30],Options.Fps," кадр/с",n=>controller.ApplyOptions(Options with {Fps=n}));
         Setting("Поворот на USB-дисплее",[0,180],Options.Rotation,"°",n=>controller.ApplyOptions(Options with {Rotation=n}));
-        PopupBody.Children.Add(Paragraph("Частота обновления панели может отличаться. По умолчанию монитор Windows показывает сцену целиком. Обрезку можно включить при выборе экрана."));
+        PopupBody.Children.Add(Paragraph("Частота обновления панели может отличаться. Эти параметры действуют только для USB. Для монитора выберите «Авто», «Вписать» или «С обрезкой» в списке экранов."));
         var back=MakeButton("К выбору экрана",ShowTargets);
         back.Background=Sand;
         PopupBody.Children.Add(back);
