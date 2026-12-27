@@ -10,6 +10,8 @@ namespace JungleScreen;
 internal static partial class StudioCheck
 {
     private static readonly TrDevice.HidInfo ThermalrightHid = new(0x0416, 0x5302, 37, 513);
+    private static readonly TrProtocol.Panel Pm128Panel = TrProtocol.ParseIdentity(ThermalrightReply(128, 1), true)
+        ?? throw new InvalidOperationException("PM128 SUB1");
 
     private static byte[] ThermalrightReply(byte model, byte sub, bool full = true)
     {
@@ -85,36 +87,37 @@ internal static partial class StudioCheck
             corrupt[i] ^= 0x80;
             malformed.Add(corrupt);
         }
-        using var legacy = new MemoryStream(pm);
+        using var announcement = new VirtualThermalright(pm);
+        using var pmDevice = TrDevice.StartAsync(announcement, hid, default).GetAwaiter().GetResult();
         Check(malformed.All(r => TrProtocol.ParseIdentity(r, false) == null && TrProtocol.ParseIdentity(r, true) == null)
-            && !TrProtocol.IsIdentity(solicited, true) && TrProtocol.IsIdentity(solicited, false)
-            && TrProtocol.IsIdentity(pm, true)
-            && Rejects<NotSupportedException>(() => TrProtocol.IsIdentity(ThermalrightReply(128, 2), true))
-            && TrDevice.ReadIdentityAsync(legacy, true, TimeSpan.FromSeconds(1), default).GetAwaiter().GetResult(),
+            && TrProtocol.ParseIdentity(solicited, true) is null && TrProtocol.ParseIdentity(solicited, false) == Pm128Panel
+            && TrProtocol.ParseIdentity(pm, true) is { Model: 128, Variant: 1 }
+            && TrProtocol.ParseIdentity(ThermalrightReply(128, 2), true) is { Model: 128, Variant: 2 } other
+            && other != Pm128Panel && pmDevice.Profile == Pm128Panel.Display && announcement.Reads == 1 && announcement.Writes == 0,
             "Thermalright · длина, ID отчёта, сигнатура, команда, маркер и совместимость PM128 SUB1");
 
-        var old58 = ThermalrightReply(58, 0, full: false);
-        var zeroCommand58 = old58.ToArray();
+        var markerless58 = ThermalrightReply(58, 0, full: false);
+        var zeroCommand58 = markerless58.ToArray();
         zeroCommand58[13] = 0;
         var full58 = ThermalrightReply(58, 0);
         var bad58 = new List<byte[]>();
         foreach (int i in new[] { 7, 8, 13, 17 })
         {
-            byte[] corrupt = old58.ToArray();
+            byte[] corrupt = markerless58.ToArray();
             corrupt[i] = 0xfe;
             bad58.Add(corrupt);
         }
         foreach (bool unsolicited in new[] { false, true })
         {
             string mode = unsolicited ? "пассивно" : "по запросу";
-            var legacy58 = TrProtocol.ParseIdentity(old58, unsolicited);
-            Check(legacy58 is { KeepAlive: true, Jpeg: false, Display.NativeSize: { Width: 240, Height: 320 } } &&
-                TrProtocol.ParseIdentity(zeroCommand58, unsolicited) == legacy58 &&
+            var compactPanel = TrProtocol.ParseIdentity(markerless58, unsolicited);
+            Check(compactPanel is { KeepAlive: true, Jpeg: false, Display.NativeSize: { Width: 240, Height: 320 } } &&
+                TrProtocol.ParseIdentity(zeroCommand58, unsolicited) == compactPanel &&
                 TrProtocol.ParseIdentity(full58, unsolicited) is
                     { KeepAlive: false, Jpeg: false, Display.NativeSize: { Width: 320, Height: 240 } },
-                $"Thermalright · PM58 SUB0 {mode}, старое объявление и полный ответ");
+                $"Thermalright · PM58 SUB0 {mode}, объявление без маркера и полный ответ");
             Check(bad58.All(r => TrProtocol.ParseIdentity(r, unsolicited) == null) &&
-                TrProtocol.ParseIdentity(old58[..9], unsolicited) == null,
+                TrProtocol.ParseIdentity(markerless58[..9], unsolicited) == null,
                 $"Thermalright · PM58 SUB0 {mode}, отказ повреждённому и укороченному объявлению");
         }
 
@@ -188,14 +191,14 @@ internal static partial class StudioCheck
             for (int i = 0; i < length; i++) payload[i] = (byte)(13 + i * 7);
             var target = new byte[TrProtocol.PackedLength(length)];
             target.AsSpan().Fill(0xaf);
-            TrProtocol.Pack(payload, target);
+            TrProtocol.PackValidatedJpeg(payload, target, Pm128Panel, default);
             if (!target.SequenceEqual(ThermalrightPackets(payload, 1280, 480)))
                 throw new InvalidOperationException($"PM128 · неверная упаковка {length} байт");
         }
-        Check(Rejects<ArgumentException>(() => TrProtocol.Pack(new byte[493], new byte[513])) &&
+        Check(Rejects<ArgumentException>(() => TrProtocol.PackValidatedJpeg(new byte[493], new byte[513], Pm128Panel, default)) &&
             Rejects<ArgumentOutOfRangeException>(() => TrProtocol.PackedLength(-1)) &&
             Rejects<OverflowException>(() => TrProtocol.PackedLength(int.MaxValue)),
-            "Thermalright · прежний Pack PM128, стыки 492/512, нулевой хвост и проверка длины");
+            "Thermalright · упаковка PM128, стыки 492/512, нулевой хвост и проверка длины");
 
         using var samples = new Bitmap(3, 2, PixelFormat.Format24bppRgb);
         Color[] colors = [Color.Red, Color.Lime, Color.Blue, Color.White, Color.Black, Color.FromArgb(0xA7, 0x54, 0x3D)];
@@ -212,7 +215,7 @@ internal static partial class StudioCheck
     }
 
     private sealed record ThermalrightCase(byte[] Models, byte[] Subs, int Width, int Height, int Degrees,
-        int HeaderWidth, int HeaderHeight, bool Rgb = false, bool Repeat = false, bool Legacy = false);
+        int HeaderWidth, int HeaderHeight, bool Rgb = false, bool Repeat = false, bool Markerless = false);
 
     private static byte[] ThermalrightPixels(Bitmap image)
     {
@@ -231,8 +234,8 @@ internal static partial class StudioCheck
 
     private static void CheckThermalrightFrame(PanelJpeg codec, ThermalrightCase row, byte model, byte sub, byte[] wrongSize)
     {
-        var announcement = ThermalrightReply(model, sub, full: !row.Legacy);
-        if (row.Legacy) announcement[13] = 0;
+        var announcement = ThermalrightReply(model, sub, full: !row.Markerless);
+        if (row.Markerless) announcement[13] = 0;
         using var hid = new VirtualThermalright(new byte[37], announcement);
         var clock = new PanelClock();
         using var device = TrDevice.StartAsync(hid, ThermalrightHid, default, clock).GetAwaiter().GetResult();
@@ -299,8 +302,8 @@ internal static partial class StudioCheck
 
     private static void CheckThermalrightCancellation(PanelJpeg codec)
     {
-        using var hid = new VirtualThermalright();
-        using var device = new TrDevice(hid);
+        using var hid = new VirtualThermalright(ThermalrightReply(128, 1));
+        using var device = TrDevice.StartAsync(hid, ThermalrightHid, default).GetAwaiter().GetResult();
         using var frame = new Bitmap(1280, 480);
         var jpeg = codec.Encode(frame, 68, 256 * 1024) ?? throw new InvalidOperationException("PM128 JPEG");
         using var stop = new CancellationTokenSource();
@@ -310,7 +313,7 @@ internal static partial class StudioCheck
             Rejects<OperationCanceledException>(() => device.SendAsync(jpeg, stop.Token).GetAwaiter().GetResult()) &&
             Rejects<OperationCanceledException>(() => device.SendAsync(jpeg, stop.Token).GetAwaiter().GetResult()) &&
             Rejects<OperationCanceledException>(() => device.KeepAliveAsync(stop.Token).GetAwaiter().GetResult()),
-            "Thermalright · старый конструктор PM128 и отмена до и между отчётами");
+            "Thermalright · подключение PM128 SUB1 и отмена до и между отчётами");
         device.KeepAliveAsync(default).GetAwaiter().GetResult();
         Check(hid.Writes == 1 && !device.NeedsKeepAlive, "Thermalright · незавершённый кадр не повторяется");
     }
@@ -325,13 +328,17 @@ internal static partial class StudioCheck
         private int writes;
         internal int Writes => Volatile.Read(ref writes);
 
-        public Task<IDisplayDevice> ConnectAsync(CancellationToken token) =>
-            Task.FromResult<IDisplayDevice>(new TrDevice(this));
+        private bool announce;
+        public async Task<IDisplayDevice> ConnectAsync(CancellationToken token)
+        {
+            announce = true;
+            return await TrDevice.StartAsync(this, ThermalrightHid, token).ConfigureAwait(false);
+        }
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
         {
             if (++Reads == 1 && Query) await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
-            await Release.Task.ConfigureAwait(false);
+            if (!announce) await Release.Task.ConfigureAwait(false);
             ThermalrightReply(128, 1).CopyTo(buffer);
             return 37;
         }
@@ -391,7 +398,7 @@ internal static partial class StudioCheck
         byte[] jpeg = codec.Encode(frame, 68, 256 * 1024) ?? throw new InvalidOperationException("PM128 JPEG");
         using var stop = new CancellationTokenSource();
         var pending = new StalledHid();
-        using var device = new TrDevice(pending);
+        using var device = pending.ConnectAsync(default).GetAwaiter().GetResult();
         try
         {
             var sending = device.SendAsync(jpeg, stop.Token);
@@ -502,7 +509,7 @@ internal static partial class StudioCheck
             new([128], [2], 480, 1280, 0, 1280, 480, Repeat: true),
             new([68], [2], 480, 1280, 0, 1280, 480),
             new([54], [4], 360, 360, 0, 240, 320, Rgb: true),
-            new([58], [0], 240, 320, 0, 240, 320, Rgb: true, Repeat: true, Legacy: true),
+            new([58], [0], 240, 320, 0, 240, 320, Rgb: true, Repeat: true, Markerless: true),
             new([58], [0], 320, 240, 90, 240, 320, Rgb: true),
             new([13, 17, 18], [5], 960, 320, 180, 960, 320),
             new([10, 16], [5, 7], 960, 540, 180, 960, 540),

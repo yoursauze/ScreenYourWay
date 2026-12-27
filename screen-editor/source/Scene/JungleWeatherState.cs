@@ -16,10 +16,6 @@ internal sealed class JungleWeatherState
     private float gustPeak;
     private float thunderPotential;
 
-    // Weather observations are immutable. The new panel can inherit accumulated conditions
-    // while leaving the CPU panel in control of its existing render clock.
-    internal JungleWeatherState Copy() => (JungleWeatherState)MemberwiseClone();
-
     internal JungleWeatherFrame Update(JungleWeatherObservation? observation, DateTimeOffset now, double renderSeconds)
     {
         if (observation is { } observed && !ReferenceEquals(observed, latest) &&
@@ -104,15 +100,6 @@ internal sealed class JungleWeatherState
         // The render worker and Cougar output can see a new observation at the same time.
         lock (PreparedObservations)
             return PreparedObservations.GetValue(observation, static value => new(ForObservation(value))).Target;
-    }
-
-    internal static (float Nominal, float Gust, float Flash) ProbeMotion(
-        JungleWeatherObservation observation, double gustSeconds, double flashSeconds)
-    {
-        WeatherTarget target = Prepare(observation);
-        float nominal = target.Frame.WindStrength;
-        return (nominal, Lerp(nominal, Math.Max(nominal, target.GustPeak), GustAt(gustSeconds)),
-            target.Thunder > 0.005f ? target.Thunder * ThunderAt(flashSeconds) : 0);
     }
 
     private static WeatherTarget ForObservation(JungleWeatherObservation observation)

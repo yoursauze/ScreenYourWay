@@ -16,8 +16,6 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     private readonly Protocol.Panel panel;
     private readonly TimeProvider clock;
 
-    internal ThermalrightPm128Device(Stream stream) : this(new HidSession(stream), Protocol.Pm128, TimeProvider.System) { }
-
     private ThermalrightPm128Device(HidSession io, Protocol.Panel panel, TimeProvider clock)
     {
         this.io = io;
@@ -92,7 +90,7 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     }
 
     // PanelJpeg returns a private, immutable frame for this session. Remember only
-    // completed sends, and only for PM128 and the legacy PM58 announcement.
+    // completed sends, and only for PM128 and the markerless PM58 announcement.
     private byte[]? lastJpeg;
     private long sentAt;
     public bool RepeatsLastFrame => panel.KeepAlive;
@@ -193,7 +191,7 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
     // There is at most one reader and one writer (both during the handshake).
     // Keep exclusive ownership until the driver releases both buffers. A late
     // completion has no path back to the controller or a replacement session.
-    private sealed class HidSession(Stream stream, bool leaveOpen = false) : IDisposable
+    private sealed class HidSession(Stream stream) : IDisposable
     {
         internal Stream Stream => stream;
         private Task reader = Task.CompletedTask;
@@ -247,7 +245,7 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
             if (Interlocked.Exchange(ref closed, 1) != 0) return;
             if (reader.IsCompletedSuccessfully && writer.IsCompletedSuccessfully)
             {
-                if (!leaveOpen) stream.Dispose();
+                stream.Dispose();
             }
             else _ = CloseAfterIoAsync();
         }
@@ -256,17 +254,9 @@ internal sealed class ThermalrightPm128Device : IDisplayDevice
         {
             try { await Task.WhenAll(reader, writer).ConfigureAwait(false); }
             catch (Exception) { } // The caller already received cancellation or a timeout.
-            if (leaveOpen) return;
             try { stream.Dispose(); }
             catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
         }
-    }
-
-    internal static async Task<bool> ReadIdentityAsync(Stream input, bool unsolicited, TimeSpan timeout,
-        CancellationToken cancellationToken)
-    {
-        using var probe = new HidSession(input, leaveOpen: true);
-        return Protocol.IsPm128(await probe.ReadProfileAsync(unsolicited, timeout, cancellationToken).ConfigureAwait(false));
     }
 
     private static async Task<Protocol.Panel?> ReadReportsAsync(Stream input, bool unsolicited,

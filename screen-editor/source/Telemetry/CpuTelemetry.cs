@@ -25,16 +25,6 @@ internal sealed class CpuTelemetry(Func<TemperatureSample>? temperatureProbe = n
 
     public CpuReading Current => Status.Reading;
 
-    internal bool HasSampledTemperature
-    {
-        get
-        {
-            RunState? run = Volatile.Read(ref active);
-            return run is not null && !run.CancellationToken.IsCancellationRequested &&
-                Volatile.Read(ref run.Temperature) is not null;
-        }
-    }
-
     public CpuTelemetryStatus Status
     {
         get

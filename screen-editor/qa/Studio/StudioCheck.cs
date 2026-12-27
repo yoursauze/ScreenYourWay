@@ -156,7 +156,7 @@ internal static partial class StudioCheck
         }
 
         var reports = new byte[ThermalrightPm128Protocol.PackedLength(jpeg.Length)];
-        ThermalrightPm128Protocol.Pack(jpeg, reports);
+        ThermalrightPm128Protocol.PackValidatedJpeg(jpeg, reports, Pm128Panel, default);
         // Every report starts with a zero report ID. The first 20 payload bytes are the header.
         if (reports.Length != (20 + jpeg.Length + 511) / 512 * 513 ||
             BinaryPrimitives.ReadUInt16LittleEndian(reports.AsSpan(9)) != 1280 ||
@@ -1080,30 +1080,30 @@ internal static partial class StudioCheck
         File.WriteAllText(tmp, JsonSerializer.Serialize(new { Settings = expected.Settings, Document = new {
             expected.Document.Mode, expected.Document.Work, expected.Document.Game } }));
         Check(JungleController.LoadProfile(tmp).Document.Triggers.Length == 0,
-            "Старый профиль без триггеров сохраняет прежнее поведение");
+            "Профиль без триггеров загружается с пустым списком правил");
         var upgrade = Directory.CreateDirectory(Path.Combine(lockRoot, Guid.NewGuid().ToString("N"))).FullName;
         var oldFile = Path.Combine(upgrade, "settings.json");
         File.Copy(tmp, oldFile);
         var before = File.ReadAllText(oldFile);
         Check(JsonSerializer.Serialize(JungleController.LoadCurrentProfile(upgrade)) ==
             JsonSerializer.Serialize(JungleController.LoadProfile(tmp)) && File.ReadAllText(oldFile) == before,
-            "RC5 импортирует настройки и раскладки RC3 без изменения исходного файла");
-        var rc4File = Path.Combine(upgrade, "settings-v2.json");
-        var rc4Json = JsonSerializer.Serialize(withRules, new JsonSerializerOptions {
+            "Импорт настроек и раскладок из settings.json сохраняет исходный файл");
+        var v2File = Path.Combine(upgrade, "settings-v2.json");
+        var v2Json = JsonSerializer.Serialize(withRules, new JsonSerializerOptions {
             DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
-        File.WriteAllText(rc4File, rc4Json);
-        Check(!rc4Json.Contains("AdditionalActions") && JsonSerializer.Serialize(JungleController.LoadCurrentProfile(upgrade)) ==
-            JsonSerializer.Serialize(withRules) && File.ReadAllText(rc4File) == rc4Json,
-            "Старые одиночные правила RC4 имеют приоритет над RC3 и импортируются без изменений");
+        File.WriteAllText(v2File, v2Json);
+        Check(!v2Json.Contains("AdditionalActions") && JsonSerializer.Serialize(JungleController.LoadCurrentProfile(upgrade)) ==
+            JsonSerializer.Serialize(withRules) && File.ReadAllText(v2File) == v2Json,
+            "Правила из settings-v2.json имеют приоритет над settings.json и импортируются без изменений");
         var newFile = Path.Combine(upgrade, JungleController.ProfileName);
         var multi = withRules with { Document = withRules.Document with { Triggers = [
             withRules.Document.Triggers[0] with { AdditionalActions = [new("hide","load"), new("layer","waterLevel",80)] },
             ..withRules.Document.Triggers.Skip(1)] } };
         File.WriteAllText(newFile, JsonSerializer.Serialize(multi));
         File.WriteAllText(oldFile, "{\"Settings\":{},\"Document\":{}}");
-        File.WriteAllText(rc4File, "{\"Settings\":{},\"Document\":{}}");
+        File.WriteAllText(v2File, "{\"Settings\":{},\"Document\":{}}");
         Check(JsonSerializer.Serialize(JungleController.LoadCurrentProfile(upgrade)) == JsonSerializer.Serialize(multi),
-            "Сохранение в RC3 или RC4 не удаляет дополнительные действия, порядок и раскладки RC5");
+            "При наличии основного профиля импорт не меняет порядок действий и раскладки");
         var many = Enumerable.Range(0,32).Select(i => new StudioTrigger("id" + i, "app","mode","game",
             ProcessName: new string('Я', 96) + ".exe", AdditionalActions:
                 StudioCatalog.Keys.Take(15).Select(k => new StudioTriggerAction("layer",k,80)).ToArray())).ToArray();

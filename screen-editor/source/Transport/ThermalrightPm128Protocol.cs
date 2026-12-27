@@ -23,8 +23,6 @@ internal static class ThermalrightPm128Protocol
             : checked(Display.WireSize.Width * Display.WireSize.Height * 2);
     }
 
-    internal static readonly Panel Pm128 = Resolve(128, 1);
-
     internal static byte[] CreateHandshakeReport()
     {
         var report = new byte[ReportSize];
@@ -40,18 +38,17 @@ internal static class ThermalrightPm128Protocol
 
         byte variant = report[5];
         byte model = report[6];
-        // A markerless PM58 SUB0 can only be a legacy announcement, even
-        // after a query. Never fall back to the full raster on malformed input.
+        // PM58 SUB0 without a marker uses a different raster, even after a query.
         if (model == 58 && variant == 0 && report[17] == 0)
             return report[7] == 0 && report[8] == 0 && report[13] is 0 or 1
-                ? Resolve(model, variant, legacy: true) : null;
+                ? Resolve(model, variant, markerless: true) : null;
 
         if (report[13] != 1 || (report[17] != 0x10 && (unsolicited || report[17] != 0)))
             return null;
         return Resolve(model, variant);
     }
 
-    private static Panel Resolve(byte model, byte variant, bool legacy = false)
+    private static Panel Resolve(byte model, byte variant, bool markerless = false)
     {
         Panel Create(int width, int height, RotateFlipType rotation = RotateFlipType.RotateNoneFlipNone,
             bool jpeg = true, bool keepAlive = false, Size? header = null)
@@ -70,7 +67,7 @@ internal static class ThermalrightPm128Protocol
         return (model, variant) switch
         {
             (54, 4) => Create(360, 360, jpeg: false),
-            (58, 0) when legacy => Create(240, 320, jpeg: false, keepAlive: true),
+            (58, 0) when markerless => Create(240, 320, jpeg: false, keepAlive: true),
             (58, 0) => Create(320, 240, RotateFlipType.Rotate90FlipNone, jpeg: false),
             (13 or 17 or 18, 5) => Create(960, 320, RotateFlipType.Rotate180FlipNone),
             (10 or 16, 5 or 7) => Create(960, 540, RotateFlipType.Rotate180FlipNone),
@@ -85,24 +82,11 @@ internal static class ThermalrightPm128Protocol
         };
     }
 
-    // Legacy callers only get a boolean and would send PM128 SUB1 packets on success.
-    internal static bool IsIdentity(ReadOnlySpan<byte> report, bool unsolicited) =>
-        IsPm128(ParseIdentity(report, unsolicited));
-
-    internal static bool IsPm128(Panel? panel) => panel switch
-    {
-        null => false,
-        { Model: 128, Variant: 1 } => true,
-        _ => throw new NotSupportedException($"Ожидался Thermalright PM128 SUB1, получен {panel.Display.Name}.")
-    };
-
     internal static int PackedLength(int jpegLength)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(jpegLength);
         return checked((HeaderSize + jpegLength + ChunkSize - 1) / ChunkSize * ReportSize);
     }
-
-    internal static void Pack(ReadOnlySpan<byte> jpeg, Span<byte> reports) => PackPayload(jpeg, reports, Pm128);
 
     private static void PackPayload(ReadOnlySpan<byte> payload, Span<byte> reports, Panel panel)
     {

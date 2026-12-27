@@ -18,8 +18,6 @@ internal sealed class FramePacer : IDisposable
             timer = new TimerHandle(handle);
     }
 
-    public bool IsHighResolution => timer is not null;
-
     // Dedicated renderer only. Do not mix synchronous and asynchronous waits on one timer.
     private WaitHandle[]? renderWait;
     internal void Wait(TimeSpan interval, WaitHandle stop)

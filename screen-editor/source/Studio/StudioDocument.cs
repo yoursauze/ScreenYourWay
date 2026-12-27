@@ -75,7 +75,7 @@ internal sealed record StudioLayout
 
 internal sealed record StudioTriggerAction(string Action, string Target, int Percent = 100);
 
-// Keep the first action in the RC4 fields so existing rules need no conversion.
+// The first action is stored on the trigger. AdditionalActions holds the rest in order.
 internal sealed record StudioTrigger(string Id, string Event, string Action, string Target,
     bool Enabled = true, string ProcessName = "", int Threshold = 75,
     int From = 1320, int Until = 420, int Percent = 100, StudioTriggerAction[]? AdditionalActions = null);

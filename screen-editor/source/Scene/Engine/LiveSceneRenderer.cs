@@ -102,14 +102,6 @@ public sealed partial class LiveSceneRenderer : IDisposable
         }
     }
 
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, Span<byte> rgba) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, null, rgba, default);
-
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, Span<byte> rgba, JungleWeatherFrame weather) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, null, rgba, default, weather: weather);
-
     /// <summary>Render the cable scene with linear RGB tint and intensity for CPU, GPU, PSU and the two DIMMs.</summary>
     public void RenderPm128(float timeSeconds, float heat, float cold, float neutral, float hot,
         int quality, Span<byte> rgba, JungleWeatherFrame weather, Span<Vector4> reflections)
@@ -119,26 +111,6 @@ public sealed partial class LiveSceneRenderer : IDisposable
         RenderCore("thermalright", timeSeconds, heat, cold, neutral, hot, quality, null, rgba, default,
             weather: weather, pm128Heat: reflections);
     }
-
-    /// <summary>Render the scene with Jungle water motion driven by normalized CPU activity.</summary>
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, float waterActivity, Span<byte> rgba) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, waterActivity, rgba, default);
-
-    /// <summary>Render the CPU-driven Jungle water with independently scaled wave heights.</summary>
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, float waterActivity, Span<byte> rgba, JungleWaveLevels waveLevels) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, waterActivity, rgba, waveLevels);
-
-    /// <summary>Render a specific point in an optional Jungle incident.</summary>
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, float waterActivity, Span<byte> rgba, JungleWaveLevels waveLevels, JungleIncident incident) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, waterActivity, rgba, waveLevels, incident);
-
-    public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
-        float hot, int quality, float waterActivity, Span<byte> rgba, JungleWaveLevels waveLevels, JungleIncident incident,
-        JungleWeatherFrame weather) =>
-        RenderCore(sceneId, timeSeconds, heat, cold, neutral, hot, quality, waterActivity, rgba, waveLevels, incident, weather);
 
     public void Render(string sceneId, float timeSeconds, float heat, float cold, float neutral,
         float hot, int quality, float waterActivity, Span<byte> rgba, JungleWaveLevels waveLevels, JungleIncident incident,

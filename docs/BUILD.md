@@ -20,12 +20,9 @@ dotnet publish $project -c Release --no-restore -warnaserror -o ./artifacts/app
 ```powershell
 dotnet build $project -c Release --no-restore -warnaserror -p:StudioCheck=true -o ./artifacts/qa
 dotnet ./artifacts/qa/ScreenEditor.dll --qa ./artifacts/results
-dotnet restore ./src/CpuScreen/CpuScreen.csproj --locked-mode
-dotnet build ./src/CpuScreen/CpuScreen.csproj -c Release --no-restore -warnaserror -o ./artifacts/legacy
-dotnet ./artifacts/legacy/CpuScreen.dll --self-test
 ```
 
-Проверьте код выхода каждой команды, `artifacts/results/checks.json` и контрольные кадры. Если команда завершилась ошибкой, остановитесь и разберите её вывод. Приложение CpuScreen собирается отдельно и не входит в ZIP редактора.
+Проверьте код выхода каждой команды, `artifacts/results/checks.json` и контрольные кадры. Если команда завершилась ошибкой, остановитесь и разберите её вывод.
 
 ## Нагрузка
 
