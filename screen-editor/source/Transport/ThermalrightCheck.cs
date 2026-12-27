@@ -244,7 +244,7 @@ internal static partial class StudioCheck
         var wire = row.Degrees is 90 or 270 ? new Size(row.Height, row.Width) : new Size(row.Width, row.Height);
         if (profile.Name != name || profile.Firmware != null || profile.NativeSize != new Size(row.Width, row.Height) ||
             profile.WireSize != wire || profile.IsRound || 90 * (int)profile.Rotation != row.Degrees ||
-            profile.MaxJpegBytes != 256 * 1024 || profile.RecommendedFps != (model == 128 ? 22 : 4) ||
+            profile.MaxJpegBytes != 256 * 1024 || profile.RecommendedFps != 30 ||
             profile.JpegQuality != (model == 128 ? 68 : 90) ||
             device.RepeatsLastFrame != row.Repeat || device.NeedsKeepAlive || hid.Writes != 0)
             throw new InvalidOperationException($"{name} · профиль");
@@ -309,7 +309,7 @@ internal static partial class StudioCheck
         using var stop = new CancellationTokenSource();
         hid.OnWrite = stop.Cancel;
         Check(device.Profile == new DisplayProfile("Thermalright PM128 SUB1", null, new(480, 1280),
-                RotateFlipType.Rotate270FlipNone, 22, 256 * 1024, 68) &&
+                RotateFlipType.Rotate270FlipNone, 30, 256 * 1024, 68) &&
             Rejects<OperationCanceledException>(() => device.SendAsync(jpeg, stop.Token).GetAwaiter().GetResult()) &&
             Rejects<OperationCanceledException>(() => device.SendAsync(jpeg, stop.Token).GetAwaiter().GetResult()) &&
             Rejects<OperationCanceledException>(() => device.KeepAliveAsync(stop.Token).GetAwaiter().GetResult()),
@@ -431,8 +431,7 @@ internal static partial class StudioCheck
             Check(!editor.HasUsbSession && editor.Delivered == 0 && editor.OutputFailure == null &&
                 !hung.Closed.Task.IsCompleted, "PM128 · отключение не ждёт зависшую запись и не засчитывает её");
 
-            var v4 = new TestSink(new DisplayProfile("V4", null, new(360, 360), RotateFlipType.RotateNoneFlipNone,
-                4, 60000, 78, true) { Choice = new DisplayChoice(new string('F', 64)) });
+            var v4 = new TestSink(InterstellarV4Device.Panel with { Choice = new DisplayChoice(new string('F', 64)) });
             int before = Volatile.Read(ref frames);
             editor.ConnectUsbAsync(v4).WaitAsync(guard).GetAwaiter().GetResult();
             Check(SpinWait.SpinUntil(() => editor.Delivered >= 3, guard) && Volatile.Read(ref frames) - before <= 5,

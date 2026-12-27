@@ -97,7 +97,7 @@ internal static partial class StudioCheck
     internal static int Measure(string mode, int seconds)
     {
         if (seconds is < 5 or > 600 ||
-            mode is not ("paused" or "preview" or "monitor" or "stress" or "web" or "flow" or "v4" or "cougar"))
+            mode is not ("paused" or "preview" or "monitor" or "stress" or "web" or "flow" or "v4" or "cougar" or "corsair" or "deck" or "deck-xl" or "pm128"))
             return 2;
         using var process = Process.GetCurrentProcess();
         using var ready = new AutoResetEvent(false);
@@ -112,7 +112,11 @@ internal static partial class StudioCheck
             DisplayProfile? usb = mode switch
             {
                 "cougar" => CougarDevice.Panel,
-                "v4" => new("V4", null, new(360, 360), RotateFlipType.RotateNoneFlipNone, 4, 60000, 78, true),
+                "v4" => InterstellarV4Device.Panel,
+                "corsair" => UsbPanelCatalog.Corsair.Panel,
+                "deck" => UsbPanelCatalog.DeckPlus.Panel,
+                "deck-xl" => UsbPanelCatalog.DeckPlusXL.Panel,
+                "pm128" => Pm128Panel.Display,
                 "flow" => new("Flow", null, new(960, 480), RotateFlipType.RotateNoneFlipNone, 30, 60000, 78),
                 _ => null
             };

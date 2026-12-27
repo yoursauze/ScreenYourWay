@@ -240,6 +240,7 @@ internal sealed partial class JungleController
             long frame = scene.LastFrameNumber, sent = 0, dropped = 0;
             StudioLayout? sentLayout = null;
             SceneOptions? sentSettings = null;
+            var link = new UsbFrameBudget(profile);
             var media = profile.SendOnChange ? new MediaOutput(device) : null;
             while (!token.IsCancellationRequested)
             {
@@ -261,10 +262,7 @@ internal sealed partial class JungleController
                     if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
                     // TakePanelFrame has now registered the adaptive request. Consume
                     // any old notification first, otherwise wake the renderer now.
-                    // Recheck the media heartbeat at its deadline even if no frame arrives.
-                    TimeSpan untilSend = next - clock.Elapsed;
-                    var ready = Frames.WaitForOutputAsync(media != null && untilSend >= TimeSpan.FromMilliseconds(1)
-                        ? untilSend : period, token);
+                    var ready = Frames.WaitForOutputAsync(period, token);
                     if (!ready.IsCompleted) scene.RequestOutputFrame();
                     await ready.ConfigureAwait(false);
                     continue;
@@ -279,20 +277,17 @@ internal sealed partial class JungleController
                     frame = number;
                     // Adaptive frames already belong exclusively to this consumer.
                     if (!adaptive) JungleFramePixels.DetachForEncoding(bitmap);
-                    byte[]? packet = adaptive ? jpeg.Encode(bitmap, profile.JpegQuality, profile.MaxJpegBytes)
-                        : jpeg.Encode(bitmap, profile, current.Rotation);
+                    var encoding = link.Encoding;
+                    byte[]? packet = adaptive ? jpeg.Encode(bitmap, encoding.JpegQuality, encoding.MaxJpegBytes)
+                        : jpeg.Encode(bitmap, encoding, current.Rotation);
                     if (packet is null) dropped++;
-                    if (media != null)
-                    {
-                        TimeSpan delay = next - clock.Elapsed;
-                        if (delay > TimeSpan.Zero) await pacer.WaitAsync(delay, token).ConfigureAwait(false);
-                    }
                     if (scene.Failure is { } fault) throw fault;
                     if (!ReferenceEquals(current, Options) || !ReferenceEquals(layout, Layout))
                     {
                         if (media != null) await media.UpdateAsync(null, token).ConfigureAwait(false);
                         continue;
                     }
+                    var started = clock.Elapsed;
                     bool uploaded = false;
                     if (media != null)
                         uploaded = await media.UpdateAsync(packet, token).ConfigureAwait(false);
@@ -308,16 +303,15 @@ internal sealed partial class JungleController
                         sent++;
                         Interlocked.Exchange(ref delivered, sent);
                     }
+                    link.Record(clock.Elapsed, started, period, uploaded);
                     string skipped = dropped == 0 ? "" : $" · JPEG вне лимита {dropped}";
-                    SetUsbStatus($"USB · {identity} · цель {fps} кадр/с · отправлено {sent}{skipped}");
+                    SetUsbStatus($"USB · {identity} · цель {fps} кадр/с · {link.Rate} · отправлено {sent}{skipped}");
                 }
 
-                if (media != null) next = clock.Elapsed;
+                // One in-flight frame. Include encoding, writes and ACKs in the
+                // period. Never add a second full wait after a slow transfer.
                 next += period;
                 TimeSpan remaining = next - clock.Elapsed;
-                // Allow one preview tick for preparation, but enforce the full
-                // interval after the last acknowledged media upload above.
-                if (media != null) remaining -= TimeSpan.FromSeconds(1d / current.Fps);
                 if (remaining > TimeSpan.Zero)
                     await pacer.WaitAsync(remaining, token).ConfigureAwait(false);
                 else

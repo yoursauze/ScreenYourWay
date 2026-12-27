@@ -10,8 +10,9 @@ internal sealed class InterstellarV4Device(Stream stream) : IDisplayDevice
     private static readonly byte[] LiveRequest = JungleLeopardProtocol.CreateCommand(JungleLeopardProtocol.LiveCommand);
     private bool live;
 
-    public DisplayProfile Profile { get; } = new("Interstellar V4 LCD", "3.2", new Size(360, 360),
-        RotateFlipType.RotateNoneFlipNone, 4, 80_000, 82, IsRound: true);
+    public DisplayProfile Profile => Panel;
+    internal static readonly DisplayProfile Panel = new("Interstellar V4 LCD", "3.2", new Size(360, 360),
+        RotateFlipType.RotateNoneFlipNone, 30, 80_000, 82, IsRound: true);
     public bool NeedsKeepAlive => !live;
 
     internal static async Task<InterstellarV4Device> ConnectAsync(string path, CancellationToken cancellationToken)

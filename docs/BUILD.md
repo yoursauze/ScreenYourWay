@@ -27,7 +27,7 @@ dotnet ./artifacts/qa/ScreenEditor.dll --qa ./artifacts/results
 ## Нагрузка
 
 ```powershell
-foreach ($mode in 'paused','preview','monitor','web','flow','v4','cougar','stress') {
+foreach ($mode in 'paused','preview','monitor','web','flow','v4','pm128','corsair','deck','deck-xl','cougar','stress') {
     dotnet ./artifacts/qa/ScreenEditor.dll --measure $mode 30
     if ($LASTEXITCODE) { throw $mode }
 }

@@ -9,12 +9,12 @@ internal static partial class StudioCheck
     {
         internal readonly List<byte[]> Reports = [];
         internal readonly PanelClock Clock = new();
-        internal CorsairDevice.HidInfo Info = new(0x1b1c, 0x0c39, 1024, 2);
+        internal JpegHidDevice.HidInfo Info = new(0x1b1c, 0x0c39, 1024, 2);
         internal bool Busy, Stall;
         internal Action? VerifyPath, AfterWrite;
 
-        internal CorsairDevice Open(CancellationToken token = default) =>
-            CorsairDevice.Start(this, () => Info, () =>
+        internal JpegHidDevice Open(CancellationToken token = default) =>
+            JpegHidDevice.Start(UsbPanelCatalog.Corsair, this, () => Info, () =>
             {
                 PanelAccess.RequireAvailable(Busy);
                 VerifyPath?.Invoke();
@@ -104,11 +104,11 @@ internal static partial class StudioCheck
             "Corsair · дубликат, второй экземпляр или другая коллекция исключают всё семейство");
         var screens = PanelAccess.Candidates(hid, [path, cougar, thermal])
             .Select(p => new JungleEndpoint(p.Kind, p.Path)).ToList();
-        var busy = DisplayInventory.Build([..screens], [], false, false, [], corsairBusy: true);
+        var busy = DisplayInventory.Build([..screens], [], false, [], d => d.Kind == PanelKind.Corsair);
         Check(screens.Count == 3 && screens[2].Name == "Thermalright LCD" &&
             busy.Panels.SequenceEqual(screens.Skip(1)) && !busy.HostActive && busy.Notes.Count == 1 &&
-            DisplayInventory.Build([..screens], [], false, true, []).Panels.SequenceEqual([screens[0], screens[2]]) &&
-            DisplayInventory.Build([..screens], [], true, false, []).HostActive,
+            DisplayInventory.Build([..screens], [], false, [], d => d.Kind == PanelKind.Cougar).Panels.SequenceEqual([screens[0], screens[2]]) &&
+            DisplayInventory.Build([..screens], [], true, []).HostActive,
             "Corsair · iCUE и Corsair.Service блокируют только свою панель, COUGAR и Thermalright сохранены");
 
         using var blocked = new CorsairSink { Busy = true };
@@ -116,8 +116,8 @@ internal static partial class StudioCheck
         Check(Rejects<DisplayInUseException>(() => blocked.Open()) && !blocked.CanWrite && blocked.Reports.Count == 0 &&
             Rejects<OperationCanceledException>(() => cancelled.Open(new CancellationToken(true))) &&
             !cancelled.CanWrite && cancelled.Reports.Count == 0, "Corsair · занятость и отмена при подключении без записи");
-        var good = new CorsairDevice.HidInfo(0x1b1c, 0x0c39, 1024, 2);
-        CorsairDevice.HidInfo[] wrong = [good with { Vendor = 0x1b1d }, good with { Product = 0x0c3a },
+        var good = new JpegHidDevice.HidInfo(0x1b1c, 0x0c39, 1024, 2);
+        JpegHidDevice.HidInfo[] wrong = [good with { Vendor = 0x1b1d }, good with { Product = 0x0c3a },
             good with { OutputLength = 1023 }, good with { OutputLength = 1025 }, good with { ReportId = 1 }];
         Check(wrong.All(info =>
         {
@@ -125,7 +125,7 @@ internal static partial class StudioCheck
             return Rejects<NotSupportedException>(() => refused.Open()) && !refused.CanWrite && refused.Reports.Count == 0;
         }), "Corsair · неверный VID, PID, длина или номер выходного отчёта закрывают HID до записи");
 
-        var profile = CorsairDevice.Panel;
+        var profile = UsbPanelCatalog.Corsair.Panel;
         using var encoder = new PanelJpeg();
         using var source = new Bitmap(960, 480);
         using (var graphics = Graphics.FromImage(source))

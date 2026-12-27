@@ -276,8 +276,8 @@ internal static partial class StudioCheck
         controller.SetPreviewMinimized(true);
         foreach (var profile in new DisplayProfile[] {
             new("Flow", null, new(960,480), RotateFlipType.RotateNoneFlipNone, 30, 60000, 78),
-            new("V4", "3.2", new(360,360), RotateFlipType.RotateNoneFlipNone, 4, 80000, 82, IsRound:true),
-            new("PM128", null, new(480,1280), RotateFlipType.Rotate270FlipNone, 22, 256*1024, 68) })
+            InterstellarV4Device.Panel with { Name = "V4" },
+            new("PM128", null, new(480,1280), RotateFlipType.Rotate270FlipNone, 30, 256*1024, 68) })
         {
             var choice = new DisplayChoice(new string('A', 64));
             var device = new TestSink(profile with { Choice = choice });
@@ -296,9 +296,8 @@ internal static partial class StudioCheck
             }
             Check(controller.OutputFailure == null && device.Sent >= 9 && device.Disposed && !controller.HasUsbSession,
                 profile.Name + " · виртуальная панель, три состояния при скрытом окне и закрытие");
-            if (profile.RecommendedFps == 4)
-                Check(Stopwatch.GetElapsedTime(device.FirstAt, device.ThirdAt).TotalSeconds >= .40,
-                    "V4 · частота соответствует ограничению профиля");
+            Check(profile.RecommendedFps == 30 && Stopwatch.GetElapsedTime(device.FirstAt, device.ThirdAt).TotalSeconds < .45,
+                profile.Name + " · цель 30, нет прежней задержки V4");
             File.WriteAllBytes(Path.Combine(dir, profile.Name + "-wire.jpg"), device.Last!);
             if (AdaptiveCanvas.Supports(device.Profile))
             {
@@ -444,11 +443,11 @@ internal static partial class StudioCheck
             "COUGAR · повтор, два пути и лишняя коллекция исключают вывод, PM128 остаётся");
         var screens = PanelAccess.Candidates(com, [flow, v4]).Concat(PanelAccess.Candidates(hid, [pm, path]))
             .Select(item => new JungleEndpoint(item.Kind, item.Path)).ToList();
-        var normal = DisplayInventory.Build([..screens], [], false, false, []);
-        var busy = DisplayInventory.Build([..screens], [], false, true, []);
+        var normal = DisplayInventory.Build([..screens], [], false, []);
+        var busy = DisplayInventory.Build([..screens], [], false, [], d => d.Kind == PanelKind.Cougar);
         Check(normal.Panels.Select(p => p.Kind).SequenceEqual([PanelKind.Flow, PanelKind.V4, PanelKind.Pm128, PanelKind.Cougar])
             && busy.Panels.SequenceEqual(screens.Take(3)) && !busy.HostActive && busy.Notes.Count == 1
-            && DisplayInventory.Build(screens, [], true, false, []).HostActive &&
+            && DisplayInventory.Build(screens, [], true, []).HostActive &&
             Rejects<DisplayInUseException>(() => PanelAccess.RequireAvailable(true)),
             "COUGAR · отдельная блокировка редактором, общая блокировка USB и прежние три панели");
         Check(MonitorCatalog.Eligible(false, 1, true, "second") && !MonitorCatalog.Eligible(true, 1, true, "main")
@@ -1011,6 +1010,7 @@ internal static partial class StudioCheck
         CheckUniversalLayout(dir);
         CheckMonitorOutput(dir);
         CheckCorsair(dir);
+        CheckUsbCatalog();
         CheckPanelExport(dir);
         CheckExportUi(dir);
         CheckLocalScene(dir);

@@ -17,7 +17,7 @@ internal sealed class CougarDevice : IDisplayDevice
     private static readonly string Suffix = $"#{WindowsDeviceInterfaces.Hid:B}";
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     internal static readonly DisplayProfile Panel = new(Name, null, new Size(1920, 462),
-        RotateFlipType.RotateNoneFlipNone, 1, 2 * 1024 * 1024, 88) { SendOnChange = true };
+        RotateFlipType.RotateNoneFlipNone, 30, 2 * 1024 * 1024, 88) { SendOnChange = true };
     public DisplayProfile Profile => Panel;
 
     private readonly Stream stream;

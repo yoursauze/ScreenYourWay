@@ -54,10 +54,9 @@ internal static class ThermalrightPm128Protocol
             bool jpeg = true, bool keepAlive = false, Size? header = null)
         {
             var size = new Size(width, height);
-            // Editor limits only: keep PM128's budget and start other models at 4 fps.
             // No Thermalright identity here proves circular glass.
             var display = new DisplayProfile($"Thermalright PM{model} SUB{variant}", null, size, rotation,
-                model == 128 ? 22 : 4, 256 * 1024, model == 128 ? 68 : 90);
+                30, 256 * 1024, model == 128 ? 68 : 90) { FixedPayload = !jpeg };
             return new(model, variant, display, jpeg ? header ?? size : new Size(240, 320), jpeg, keepAlive);
         }
 
