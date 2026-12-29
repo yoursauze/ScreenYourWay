@@ -1,6 +1,7 @@
 bin/
 obj/
 artifacts/
+/AGENTS.md
 .vs/
 *.user
 .env

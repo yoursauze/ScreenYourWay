@@ -24,7 +24,8 @@ try {
         throw "Expected $winVersion in app.manifest"
     }
     foreach ($guide in 'README.md', 'screen-editor/README.md', 'screen-editor/source/README.txt',
-                        'docs/START.md', 'docs/HELP.md', 'docs/DISPLAY-DEVELOPMENT.md', 'docs/VALIDATION.md') {
+                        'docs/START.md', 'docs/HELP.md', 'docs/DISPLAY-DEVELOPMENT.md', 'docs/VALIDATION.md',
+                        'docs/SCENE-STUDIO.md') {
         $text = Get-Content -LiteralPath $guide -Raw -Encoding UTF8
         if ($text -cnotmatch ('(?<![\d.])' + [regex]::Escape($version) + '(?!\d|\.\d|-rc)')) {
             throw "Missing version $version in $guide"
@@ -47,6 +48,9 @@ try {
         '-p:StudioCheck=false', '-o', $bin) + $options)
 
     foreach ($file in 'ScreenEditor.exe','ScreenEditor.dll','coreclr.dll','PresentationFramework.dll',
+        'Studio-3D.cmd','SharpGLTF.Core.dll','docs/SCENE-STUDIO.md','docs/SCENE-NODES.md','docs/SCENE-PHYSICS.md',
+        'Cadence.screenscene','Balance.screenscene','Regatta.screenscene','Eclipse.screenscene','Fjord.screenscene',
+        'Rain.screenscene','Pulse.screenscene','Orbit.screenscene','Tide.screenscene',
         'raylib.dll','README.txt','LICENSE','LICENSE-Lucide.txt','THIRD-PARTY-NOTICES.md','docs/START.md',
         'docs/HELP.md','docs/BUILD.md','docs/VALIDATION.md','docs/DISPLAY-DEVELOPMENT.md','assets/live-scenes/jungle/base.png','presentmon/LICENSE.txt',
         'licenses/Mono.txt','licenses/raylib.txt','licenses/raylib-cs.txt','licenses/MPL-2.0.txt',
@@ -60,13 +64,14 @@ try {
     if ($files | Where-Object { $_.Name -match '^(\.env|settings|display.*\.json)|\.(pdb|cs|pem|pfx|key|log|dmp|db|user)$' }) {
         throw 'Unexpected file in application directory'
     }
-    $guide = Join-Path $bin 'docs/DISPLAY-DEVELOPMENT.md'
-    $text = [IO.File]::ReadAllText($guide).Replace('](../screen-editor/',
-        "](https://github.com/yoursauze/ScreenYourWay/blob/$commit/screen-editor/")
-    [IO.File]::WriteAllText($guide, $text)
-    $buildGuide = Join-Path $bin 'docs/BUILD.md'
-    $text = [IO.File]::ReadAllText($buildGuide).Replace('](../screen-editor/source/', '](../')
-    [IO.File]::WriteAllText($buildGuide, $text)
+    # Keep local help and notices offline. Sources and test tools live in the tagged tree.
+    $tree = "https://github.com/yoursauze/ScreenYourWay/blob/$commit"
+    foreach ($guide in Get-ChildItem -LiteralPath "$bin/docs" -Filter '*.md' -File) {
+        $text = [IO.File]::ReadAllText($guide.FullName)
+        $text = $text.Replace('](../screen-editor/source/THIRD-PARTY-NOTICES.md)', '](../THIRD-PARTY-NOTICES.md)')
+        $text = $text.Replace('](../screen-editor/', "]($tree/screen-editor/").Replace('](../tools/', "]($tree/tools/")
+        [IO.File]::WriteAllText($guide.FullName, $text)
+    }
     Assert-CleanTree
     if ((git rev-parse HEAD) -ne $commit) { throw 'HEAD changed during build' }
     Invoke-Checked git @('archive', '--format=zip', "--prefix=$prefix/", "--output=$source", $commit)

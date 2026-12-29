@@ -1,16 +1,28 @@
 <h1 align="center">ScreenEditor</h1>
 
-**В этой ветке доступна [Студия 3D 0.2.0-preview.5](docs/SCENE-STUDIO.md).** Соберите из исходников и откройте **3D → Библиотека сцен**. Для демонстрации физики откройте «Синкопу», «Лунную регату» или «Балансир». Для графа датчиков выберите **Пульс → Узлы**, для воды и физики откройте **Маяк**. Ссылки на выпуск 0.1.1 ниже ведут к предыдущей версии.
-
 <p align="center"><strong>Живые сцены для экрана водоблока и второго монитора</strong></p>
 
 <p align="center">
-  <a href="https://github.com/yoursauze/ScreenYourWay/releases/download/v0.1.1/ScreenEditor-0.1.1-win-x64.zip"><strong>Скачать для Windows x64</strong></a> ·
-  <a href="https://github.com/yoursauze/ScreenYourWay/releases/tag/v0.1.1">Версия 0.1.1 и SHA-256</a> ·
+  <a href="https://github.com/yoursauze/ScreenYourWay/releases/download/v0.2.0/ScreenEditor-0.2.0-win-x64.zip"><strong>Скачать для Windows x64</strong></a> ·
+  <a href="https://github.com/yoursauze/ScreenYourWay/releases/tag/v0.2.0">Версия 0.2.0 и SHA-256</a> ·
   <a href="docs/START.md">Установка</a> ·
   <a href="docs/DISPLAY-DEVELOPMENT.md">Совместимость</a> ·
   <a href="docs/HELP.md">Помощь</a>
 </p>
+
+## Студия 3D
+
+Откройте **Studio-3D.cmd** и выберите одну из девяти сцен. Попробуйте изменить отскок шаров в «Синкопе», силу волн в «Лунной регате» или трение на «Балансире». В редакторе узлов можно связать движение, свет и материалы с показаниями датчиков. Для знакомства достаточно тестового сигнала.
+
+<p align="center">
+  <img width="32%" src="screen-editor/source/Studio/Gallery/Cadence.jpg" alt="Синкопа">
+  <img width="32%" src="screen-editor/source/Studio/Gallery/Regatta.jpg" alt="Лунная регата">
+  <img width="32%" src="screen-editor/source/Studio/Gallery/Balance.jpg" alt="Балансир">
+</p>
+
+[Видео трёх сцен, 24 секунды](https://github.com/yoursauze/ScreenYourWay/releases/download/v0.2.0/ScreenEditor-0.2.0-kinetic.mp4) · [Руководство студии](docs/SCENE-STUDIO.md) · [Как работают узлы](docs/SCENE-NODES.md)
+
+## Виджеты и сценарии
 
 ![Демонстрационная сцена ScreenEditor. Под стеклом водоблока видна температура процессора, слева часы и обложка трека](docs/preview.png)
 
@@ -20,7 +32,7 @@
 
 Нужны **Windows x64** и видеодрайвер с **OpenGL 3.3**. Среда .NET входит в архив.
 
-1. [Скачайте ZIP с программой](https://github.com/yoursauze/ScreenYourWay/releases/download/v0.1.1/ScreenEditor-0.1.1-win-x64.zip) и [сверьте SHA-256](docs/START.md). У сборки нет цифровой подписи. Распакуйте **весь архив** в отдельную папку.
+1. [Скачайте ZIP с программой](https://github.com/yoursauze/ScreenYourWay/releases/download/v0.2.0/ScreenEditor-0.2.0-win-x64.zip) и [сверьте SHA-256](docs/START.md). У сборки нет цифровой подписи. Распакуйте **весь архив** в отдельную папку.
 2. Запустите **`Demo.cmd`**. В разделе **Обычный → Виджеты** перетащите **Нагрузку** на сцену и потяните за угол рамки. Демо использует тестовые данные, не подключает USB-панели и не сохраняет изменения.
 3. Закройте демо и откройте **`ScreenEditor.exe`**. Для живых показаний выберите **Сцена → Данные CPU → Датчики**. Если датчик недоступен, вместо температуры появится прочерк.
 
@@ -46,7 +58,7 @@
 
 | Как работает дисплей | Как вывести сцену |
 |---|---|
-| Панель подключается напрямую по USB | Сверьте [модель и ревизию](docs/DISPLAY-DEVELOPMENT.md). В исходниках добавлены экспериментальные полосы Elgato Stream Deck + и + XL, цель 30 кадров/с и [шаблон для новой модели](docs/DISPLAY-DEVELOPMENT.md#как-добавить-панель). В опубликованном ZIP 0.1.1 этих изменений нет. |
+| Панель подключается напрямую по USB | Сверьте [модель и ревизию](docs/DISPLAY-DEVELOPMENT.md). В версии 0.2.0 добавлены экспериментальные полосы Elgato Stream Deck + и + XL, цель 30 кадров/с и [шаблон для новой модели](docs/DISPLAY-DEVELOPMENT.md#как-добавить-панель). |
 | Windows видит второй монитор | Включите **Расширить**, выберите дисплей в редакторе и нажмите **Показать**. Основной монитор и дубликаты исключены. |
 | Программа производителя открывает веб-страницу | В разделе **Живой экран** скопируйте локальный URL и вставьте его в программу производителя на этом же ПК. |
 | Программа производителя захватывает окно | В разделе **Живой экран** откройте окно сцены и выберите его для захвата. |
@@ -68,7 +80,7 @@
 
 ## Исходники и лицензия
 
-[Скачать исходники 0.1.1](https://github.com/yoursauze/ScreenYourWay/releases/download/v0.1.1/ScreenEditor-0.1.1-source.zip) · [Сборка и тесты](docs/BUILD.md) · [Управление через MCP](screen-editor/source/MCP.md)
+[Скачать исходники 0.2.0](https://github.com/yoursauze/ScreenYourWay/releases/download/v0.2.0/ScreenEditor-0.2.0-source.zip) · [Сборка и тесты](docs/BUILD.md) · [Управление через MCP](screen-editor/source/MCP.md)
 
 В архив входят код редактора, графика, шейдеры, тесты и документация. Собственные материалы проекта распространяются по [лицензии MIT](LICENSE). Можно создавать форки, менять и распространять свои версии, в том числе коммерческие. Сохраняйте текст лицензии и уведомление об авторских правах.
 
