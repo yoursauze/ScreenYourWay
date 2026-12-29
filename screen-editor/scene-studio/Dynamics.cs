@@ -64,6 +64,7 @@ internal sealed class Dynamics
 {
     private readonly Dictionary<string, BodyState> states = new();
     private BodyState[] bodies = [];
+    internal ReadOnlySpan<BodyState> Bodies => bodies;
     private readonly PhysicsSolver solver = new();
     private const double Tick = 1d / 120;
     private double pending;
@@ -133,10 +134,23 @@ internal sealed class Dynamics
 
         foreach (var b in bodies)
         {
-            if (b.Part.Parent is string parent) b.Position = b.Origin + states[parent].Position;
+            // Render attachments in parent order. Never feed an inherited pose back into
+            // the solver, and keep the original position-only link as the default.
+            b.WorldRotation=b.Rotation;
+            if (b.Part.Parent is string parent)
+            {
+                var anchor=states[parent];
+                var offset=b.Origin;
+                if (b.Part.FollowRotation)
+                {
+                    offset=anchor.WorldRotation.Transform(offset);
+                    b.WorldRotation.Append(anchor.WorldRotation);
+                }
+                b.Position=anchor.Position+offset;
+            }
             var m = Matrix3D.Identity;
             m.Scale(b.Half * 2);
-            m.Append(b.Rotation);
+            m.Append(b.WorldRotation);
             m.Translate(b.Position);
             b.Matrix = m;
         }

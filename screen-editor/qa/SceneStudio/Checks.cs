@@ -15,6 +15,7 @@ internal static partial class Checks
         Directory.CreateDirectory(dir);
         if (Directory.EnumerateFileSystemEntries(dir).Any())
             throw new IOException("Для проверки выберите пустой каталог результатов.");
+        KineticTests();
         PhysicsTests();
         AssetTests(dir);
         var scene = Scene.Read(Program.Example);

@@ -16,6 +16,7 @@ internal sealed class BodyState(Part part)
     internal double Glow, ClipTime;
     internal Vector3D Half, Extent;
     internal Matrix3D Rotation;
+    internal Matrix3D WorldRotation;
     internal Basis Axes;
     internal bool Round;
     internal readonly Dictionary<string,double> Current = new();

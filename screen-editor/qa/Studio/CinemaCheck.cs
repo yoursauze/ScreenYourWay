@@ -97,6 +97,7 @@ internal static partial class StudioCheck
         var library=new Library();
         var panel=(System.Windows.FrameworkElement)library.Content;
         SaveLayout(panel,962,586,"gallery");
+        SaveLayout(panel,962,808,"gallery-full");
 
         void SaveLayout(System.Windows.FrameworkElement element,int width,int height,string name)
         {
@@ -231,6 +232,12 @@ internal static partial class StudioCheck
         {
             gpu.Render(mid,1d/30,pixels);
             if(i==1 || i==30 || i==90) Frame("t"+i);
+            if (i==30 && doc.Landscape is "club" or "balance" or "moon")
+            {
+                // The kinetic cards show the mechanism in motion, after the initial drop.
+                using var card=JungleFramePixels.CopyBitmap(pixels,JungleSceneService.NativeSize);
+                card.Save(Path.Combine(folder,"moving.jpg"),ImageFormat.Jpeg);
+            }
         }
         int movement=Changes(start,pixels);
         using var cold=new GpuScene(doc);
@@ -245,12 +252,32 @@ internal static partial class StudioCheck
         edit.Camera=12;
         edit.World.Values["gravity"]=3;
         foreach (var part in edit.Objects) part.Values["rough"]=.12;
+        int linked=edit.Objects.FindIndex(p=>p.FollowRotation);
+        if (linked>=0)
+        {
+            var part=edit.Objects[linked];
+            edit.Objects[linked]=part with { FollowRotation=false };
+            edit.Objects.Single(p=>p.Id==part.Parent).Values["tilt"]=18;
+        }
         if (!gpu.TryEdit(doc,edit)) throw new InvalidDataException("Потеряны ресурсы предпросмотра.");
         gpu.Render(mid,0,pixels);
         var reused=(byte[])pixels.Clone();
         using var fresh=new GpuScene(edit);
         fresh.Render(mid,0,pixels);
         if (Changes(reused,pixels)!=0) throw new InvalidDataException("Черновик отличается от новой загрузки.");
+        if (linked>=0)
+        {
+            var attached=edit.Snapshot();
+            attached.Objects[linked]=attached.Objects[linked] with { FollowRotation=true };
+            if (!gpu.TryEdit(edit,attached)) throw new InvalidDataException("Привязка требует перезагрузки.");
+            gpu.Render(mid,0,pixels);
+            if (Changes(reused,pixels)==0) throw new InvalidDataException("Крен не передан объекту.");
+            pixels.CopyTo(reused,0);
+            using var reopened=new GpuScene(attached);
+            reopened.Render(mid,0,pixels);
+            if (Changes(reused,pixels)!=0) throw new InvalidDataException("Крен после повторного открытия изменился.");
+            edit=attached;
+        }
         var replacement=edit.Snapshot();
         replacement.World.Ocean=!edit.World.Ocean;
         if (gpu.TryEdit(edit,replacement)) throw new InvalidDataException("Старая геометрия воды.");

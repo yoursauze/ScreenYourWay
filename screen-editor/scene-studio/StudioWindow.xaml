@@ -137,6 +137,8 @@
                             <StackPanel x:Name="Physics"/>
                             <TextBlock Style="{StaticResource Hint}" Text="Следовать за объектом · смещение по X, Y, Z"/>
                             <ComboBox x:Name="Follow" AutomationProperties.Name="Следовать за" SelectedValuePath="Key" SelectionChanged="FollowChanged"/>
+                            <CheckBox x:Name="FollowRotation" Content="Повторять поворот и крен" Margin="0,6" Click="RotationLinkChanged"
+                                      ToolTip="Смещение и ориентация поворачиваются вместе с родителем. Масштаб остаётся своим."/>
                             <Button Content="Вернуть в начало" Click="Restart"/>
                         </StackPanel>
                     </Expander>

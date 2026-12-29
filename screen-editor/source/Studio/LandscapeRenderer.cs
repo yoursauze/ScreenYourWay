@@ -32,6 +32,31 @@ internal sealed class LandscapeRenderer : IDisposable
     private readonly Shader program;
     private readonly Texture2D plate;
     private readonly int time,atmosphere,lights,sun,travel;
+    private readonly int echoes;
+    private Vector3 right, up;
+
+    internal void SetView(Vector3 eye)
+    {
+        right=Vector3.Normalize(Vector3.Cross(Vector3.UnitY,eye));
+        up=Vector3.Cross(eye,right);
+    }
+
+    // Positions are projected from the solved frame, including contacts and manual edits.
+    internal void Project(Dynamics frame)
+    {
+        if (echoes<0) return;
+        Span<Vector4> points=stackalloc Vector4[8];
+        points.Clear();
+        int i=0;
+        foreach (var b in frame.Bodies)
+        {
+            if (b.Weight==0 || !b.Round || b.Part.Parent!=null) continue;
+            Vector3 p=new((float)b.Position.X,(float)b.Position.Y,(float)b.Position.Z);
+            points[i++]=new(Vector3.Dot(p,right),Vector3.Dot(p,up),(float)b.Radius,(float)b.Velocity.Y);
+            if (i==points.Length) break;
+        }
+        Raylib.SetShaderValueV(program,echoes,points,ShaderUniformDataType.Vec4,points.Length);
+    }
 
     internal LandscapeRenderer(string kind)
     {
@@ -46,6 +71,7 @@ internal sealed class LandscapeRenderer : IDisposable
         try
         {
             time=Raylib.GetShaderLocation(program,"sceneTime");
+            echoes=Raylib.GetShaderLocation(program,"echoes[0]");
             travel=kind=="fjord" ? Raylib.GetShaderLocation(program,"windTravel") : -1;
             atmosphere=Raylib.GetShaderLocation(program,"air");
             lights=Raylib.GetShaderLocation(program,"lamps");

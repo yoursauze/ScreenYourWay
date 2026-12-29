@@ -233,19 +233,29 @@ internal partial class StudioWindow
         }
         Follow.ItemsSource = options;
         Follow.SelectedValue = active.Parent ?? "";
+        FollowRotation.IsChecked = active.FollowRotation;
+        FollowRotation.IsEnabled = active.Parent != null;
     }
 
     private void BodyChanged(object sender, SelectionChangedEventArgs e)
     {
         if (syncing || active == null || Body.SelectedValue is not string mode) return;
-        Replace(active with { Body = mode, Parent = null });
+        Replace(active with { Body = mode, Parent = null, FollowRotation = false });
         Inspect();
     }
 
     private void FollowChanged(object sender, SelectionChangedEventArgs e)
     {
         if (syncing || active == null || Follow.SelectedValue is not string key) return;
-        Replace(active with { Parent = key == "" ? null : key });
+        Replace(active with { Parent = key == "" ? null : key, FollowRotation = key != "" && active.FollowRotation });
+        FollowRotation.IsEnabled = key != "";
+        FollowRotation.IsChecked = active.FollowRotation;
+    }
+
+    private void RotationLinkChanged(object sender, RoutedEventArgs e)
+    {
+        if (!syncing && active?.Parent != null)
+            Replace(active with { FollowRotation = FollowRotation.IsChecked == true });
     }
 
     internal void SetTrack(object sender, RoutedEventArgs e)

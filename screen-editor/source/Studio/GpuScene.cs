@@ -60,6 +60,8 @@ internal sealed partial class GpuScene : IDisposable
         uniform sampler2D baseMap, packedMap, normalMap, emissionMap;
         uniform vec3 eye;
         uniform vec4 paint;
+        uniform float studioFinish;
+        uniform vec4 casters[8];
         out vec4 finalColor;
         // A rotated grid within one pixel. Use regular (non-centroid) UV
         // derivatives so the mip level stays stable across shared edges.
@@ -132,6 +134,35 @@ internal sealed partial class GpuScene : IDisposable
                 rgb+=illuminate(fillLight,vec3(.32,.65,1.),n,base,metal,rough);
                 rgb+=illuminate(edgeLight,vec3(1.,.48,.16),n,base,metal,rough);
                 rgb+=mix(vec3(.15,.16,.28),base,metal)*pow(1.-max(0.,dot(n,eye)),3.);
+                if (studioFinish>0.) {
+                    // Softboxes reflected by polished metal. Rougher surfaces blur the strips.
+                    vec3 r=reflect(-eye,n);
+                    float blur=.014+.36*rough*rough;
+                    float upper=smoothstep(.57-blur,.57+blur,r.y)*(1.-smoothstep(.85-blur,.85+blur,r.y));
+                    float side=1.-smoothstep(.045,.065+blur,abs(r.x+.79));
+                    float horizon=1.-smoothstep(.012,.036+blur,abs(r.y+.19));
+                    float edge=pow(1.-clamp(dot(n,eye),0.,1.),3.);
+                    vec3 env=vec3(.04,.065,.09)+vec3(1.,.94,.83)*upper*(.6-.4*r.x)
+                        +vec3(.4,.55,.72)*pow(abs(r.x),8.)*.68
+                        +vec3(.45,.82,1.)*side*max(0.,r.y+.6)+vec3(1.,.4,.16)*horizon;
+                    float exposure=clamp(.65*lamp.w+.3*(fillLight.w+edgeLight.w),0.,1.);
+                    rgb=rgb*(1.-.32*metal)+env*exposure*(.09+metal+.3*edge)
+                        *mix(vec3(1.),base,metal*.72)*(1.-.78*rough);
+                    rgb=rgb/(.97+.19*rgb);
+                    rgb*=.86+.14*smoothstep(-1.7,-.85,position.y);
+                    // Ambient contact under the free bodies, including on tilted supports.
+                    if(pbr.w==0.) {
+                        for(int i=0;i<8;i++) {
+                            vec4 ball=casters[i];
+                            if(ball.w<=0.) break;
+                            vec3 v=(ball.xyz-position)/ball.w;
+                            float h=max(0.,dot(v,n));
+                            vec3 lateral=v-h*n;
+                            float shadow=exp(-2.2*dot(lateral,lateral)-1.4*max(h-1.,0.));
+                            rgb*=1.-.77*shadow*smoothstep(.15,.83,h);
+                        }
+                    }
+                }
             }
             if (shoreline.w!=0.) {
                 if (above<0.) discard;
@@ -151,7 +182,8 @@ internal sealed partial class GpuScene : IDisposable
     internal Dynamics FrameValues => simulation;
     private World sourceWorld;
     private readonly int ocean, shoreline;
-    private readonly bool lake;
+    private readonly int casters=-1;
+    private readonly bool lake, drawWeather;
     private readonly GpuMesh water;
     private readonly RenderTexture2D target;
     private readonly LandscapeRenderer? background;
@@ -165,7 +197,8 @@ internal sealed partial class GpuScene : IDisposable
     internal GpuScene(Scene scene)
     {
         sourceWorld = scene.World;
-        lake = scene.Landscape=="fjord" && sourceWorld.Ocean;
+        lake = (scene.Landscape is "fjord" or "moon") && sourceWorld.Ocean;
+        drawWeather = scene.Landscape is "none" or "club" or "balance" or "moon";
         simulation.Reset(scene);
         try
         {
@@ -181,6 +214,11 @@ internal sealed partial class GpuScene : IDisposable
             rowY = Uniform("rowY");
             rowZ = Uniform("rowZ");
             paint = Uniform("paint");
+            if (scene.Landscape is "club" or "balance")
+            {
+                Raylib.SetShaderValue(shader,Uniform("studioFinish"),1f,ShaderUniformDataType.Float);
+                casters=Uniform("casters[0]");
+            }
             ocean = Uniform("ocean");
             shoreline = Uniform("shoreline");
             InitMaps();
@@ -196,7 +234,9 @@ internal sealed partial class GpuScene : IDisposable
     private void SetCamera(double angle)
     {
         var (sin, cos) = MathF.SinCos((float)angle * MathF.PI / 180);
-        Raylib.SetShaderValue(shader, Uniform("eye"), Vector3.Normalize(new(sin, .32f, cos)), ShaderUniformDataType.Vec3);
+        var eye=Vector3.Normalize(new Vector3(sin, .32f, cos));
+        background?.SetView(eye);
+        Raylib.SetShaderValue(shader, Uniform("eye"), eye, ShaderUniformDataType.Vec3);
     }
 
     // Called on the GL thread for immutable snapshots. Reuse the framebuffer, shaders and
@@ -319,6 +359,20 @@ internal sealed partial class GpuScene : IDisposable
         Rlgl.DisableBackfaceCulling();
         var material = original;
         material.Shader = shader;
+        if (casters>=0)
+        {
+            Span<Vector4> balls=stackalloc Vector4[8];
+            balls.Clear();
+            int count=0;
+            foreach(var b in simulation.Bodies)
+            {
+                if (!b.Round || b.Weight==0) continue;
+                var p=b.Position;
+                balls[count++]=new((float)p.X,(float)p.Y,(float)p.Z,(float)b.Radius);
+                if (count==balls.Length) break;
+            }
+            Raylib.SetShaderValueV(shader,casters,balls,ShaderUniformDataType.Vec4,balls.Length);
+        }
         Set(keyLight, new((float)world["lightX"],(float)world["lightY"],(float)world["lightZ"],(float)world["power"]));
         Set(fillLight, new((float)world["fillX"],(float)world["fillY"],(float)world["fillZ"],(float)world["fillPower"]));
         Set(edgeLight, new((float)world["rimX"],(float)world["rimY"],(float)world["rimZ"],(float)world["rimPower"]));
@@ -343,7 +397,7 @@ internal sealed partial class GpuScene : IDisposable
         }
         foreach (var (item,mesh,tint) in objects) DrawObject(item,mesh,tint,material);
         Rlgl.DisableDepthTest();
-        for (int i = 0; background==null && i < 420 * world["fall"]; i++)
+        for (int i = 0; drawWeather && i < 420 * world["fall"]; i++)
         {
             var (x,y) = world.Drop(i, simulation.Time);
             var p = new Vector2((float)(Width*x), (float)(Height*(1-y)));
@@ -360,6 +414,7 @@ internal sealed partial class GpuScene : IDisposable
         Raylib.ClearBackground(new Color(16, 17, 20, 255));
         if (background!=null)
         {
+            background.Project(simulation);
             background.Draw(world,seconds,windTravel,Width,Height);
             return;
         }

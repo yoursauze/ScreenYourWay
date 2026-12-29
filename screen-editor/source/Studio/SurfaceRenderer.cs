@@ -94,7 +94,8 @@ internal sealed partial class GpuScene
         Set(paint, new(tint*rgb, (float)state.Glow));
         var s=item.Surface;
         Set(uv,new((float)state["tiling"],(float)state["u"],(float)state["v"],(float)state["mix"]));
-        Set(pbr,new(item.Factor(state,"metal",s?.Metal ?? 0),item.Factor(state,"rough",s?.Rough ?? .45f),s?.Tint.W ?? 1,0));
+        Set(pbr,new(item.Factor(state,"metal",s?.Metal ?? 0),item.Factor(state,"rough",s?.Rough ?? .45f),s?.Tint.W ?? 1,
+            state.Round && state.Weight>0 ? 1:0));
         Set(emission,new(s?.Emission ?? Vector3.Zero,0));
         Set(mapFlags,new(item.Texture==null?0:1,s?.PackedMap==null?0:1,s?.NormalMap==null?0:1,s?.EmissionMap==null?0:1));
         Raylib.SetMaterialTexture(ref material,MaterialMapIndex.Albedo,Texture(item.Texture));

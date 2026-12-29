@@ -330,7 +330,7 @@ internal partial class StudioWindow : Window
             ? n with { Target = "" } : n).ToArray();
         scene.Objects.RemoveAt(index);
         for (int i = 0; i < scene.Objects.Count; i++)
-            if (scene.Objects[i].Parent == active.Id) scene.Objects[i] = scene.Objects[i] with { Parent = null };
+            if (scene.Objects[i].Parent == active.Id) scene.Objects[i] = scene.Objects[i] with { Parent = null, FollowRotation = false };
         RefreshList(Math.Min(index, scene.Objects.Count - 1));
         RebuildParts();
     }

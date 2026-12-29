@@ -43,7 +43,7 @@ internal static partial class StudioTools
                 scene = current == null ? null : new
                 {
                     current.Version, current.Camera, current.World, current.Nodes, current.ShowWidgets, current.Landscape,
-                    objects = current.Objects.Select(p => new { p.Id, p.Shape, p.Color, p.Body, p.Parent, p.Values, p.Links, p.Tracks, p.Clip })
+                    objects = current.Objects.Select(p => new { p.Id, p.Shape, p.Color, p.Body, p.Parent, p.FollowRotation, p.Values, p.Links, p.Tracks, p.Clip })
                 }
             });
         }

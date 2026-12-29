@@ -75,6 +75,8 @@ internal record Part(string Id, string Shape, string Name, string Color)
     public byte[]? Texture { get; init; }
     public string Body { get; init; } = "fixed";
     public string? Parent { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FollowRotation { get; init; }
     public Dictionary<string, Track> Tracks { get; init; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GeometryData? Geometry { get; init; }

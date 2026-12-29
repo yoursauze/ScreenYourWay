@@ -14,6 +14,9 @@ internal sealed class Library : Window
     }
     internal static readonly Entry[] Catalog =
     [
+        new("Cadence","Синкопа","Поршни  ·  отскок  ·  свет"),
+        new("Regatta","Лунная регата","Паруса  ·  волны  ·  плавучесть"),
+        new("Balance","Балансир","Качение  ·  инерция  ·  удары"),
         new("Fjord","Полярная ночь","Сияние  ·  туман  ·  отражения"),
         new("Eclipse","На орбите","Атмосфера  ·  облака  ·  города"),
         new("Rain","После дождя","Капли  ·  свет  ·  преломление"),
@@ -29,7 +32,7 @@ internal sealed class Library : Window
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new Uri("/ScreenEditor;component/Shell/Theme.xaml",UriKind.Relative) });
         Title="Библиотека сцен";
         Width=Math.Min(976,SystemParameters.WorkArea.Width);
-        Height=Math.Min(616,SystemParameters.WorkArea.Height);
+        Height=Math.Min(840,SystemParameters.WorkArea.Height);
         MinWidth=380;
         MinHeight=330;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;

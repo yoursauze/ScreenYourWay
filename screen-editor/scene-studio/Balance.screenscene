@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "landscape": "balance",
+  "showWidgets": false,
+  "world": {
+    "values": {
+      "gravity": 10.4,
+      "lightX": -4,
+      "lightY": 6,
+      "lightZ": 4,
+      "power": 0.86,
+      "fillPower": 0.46,
+      "rimPower": 0.58
+    }
+  },
+  "nodes": [
+    {"id":"swing","op":"wave","a":"time","low":5.7,"high":0.17},
+    {"id":"rock","op":"scale","a":"swing","low":-11,"high":11,"target":"beam.roll"},
+    {"id":"cpu","op":"map","a":"cpu.load","low":0,"high":100},
+    {"id":"inertia","op":"smooth","a":"cpu","low":0.65},
+    {"id":"gravity","op":"scale","a":"inertia","low":7.8,"high":14,"target":"world.gravity"},
+    {"id":"key","op":"scale","a":"inertia","low":0.62,"high":1.13,"target":"world.power"},
+    {"id":"ram","op":"map","a":"ram.load","low":0,"high":100},
+    {"id":"blue","op":"scale","a":"ram","low":0.21,"high":0.93,"target":"world.fillPower"},
+    {"id":"stopL","op":"scale","a":"swing","low":0.736,"high":-0.636,"target":"edgeL.y"},
+    {"id":"stopR","op":"scale","a":"swing","low":-0.636,"high":0.736,"target":"edgeR.y"}
+  ],
+  "objects": [
+    {"id":"beam","name":"Коромысло","shape":"box","color":"#1B1A2B","values":{"x":0,"y":-0.34,"z":0,"size":2.5,"metal":0.24,"rough":0.27,"glow":0.018,"width":2.96,"height":0.084,"depth":0.46,"bounce":0.17,"friction":0.59}},
+    {"id":"line","name":"Латунная вставка","shape":"box","color":"#FFAC32","values":{"x":0,"y":0,"z":0.58,"size":2.5,"metal":0.84,"rough":0.27,"glow":0.018,"width":2.96,"height":0.05,"depth":0.1},"parent":"beam","followRotation":true},
+    {"id":"edgeL","name":"Буфер L","shape":"box","color":"#E91912","values":{"x":-3.59,"y":0.05,"z":0,"size":1.12,"metal":0.24,"rough":0.27,"glow":0.28,"width":0.22,"height":0.99,"depth":1,"bounce":0.64,"friction":0.12}},
+    {"id":"edgeR","name":"Буфер R","shape":"box","color":"#E91912","values":{"x":3.59,"y":0.05,"z":0,"size":1.12,"metal":0.24,"rough":0.27,"glow":0.28,"width":0.22,"height":0.99,"depth":1,"bounce":0.64,"friction":0.12}},
+    {"id":"plinth","name":"Пьедестал","shape":"cylinder","color":"#1B1A2B","values":{"x":0,"y":-1.465,"z":0,"size":3.8,"metal":0.49,"rough":0.27,"glow":0.17,"height":0.066,"depth":0.54},"parent":"pivot"},
+    {"id":"pivot","name":"Цапфа","shape":"cylinder","color":"#163CDD","values":{"x":0,"y":0,"z":0,"size":0.54,"metal":0.24,"rough":0.27,"glow":0.018,"height":2.97,"tilt":90},"parent":"beam"},
+    {"id":"spine","name":"Опора","shape":"box","color":"#E91912","values":{"x":0,"y":-0.71,"z":0,"size":1.33,"metal":0.24,"rough":0.27,"glow":0.28,"width":0.315,"depth":0.39,"height":1.04},"body":"fixed","parent":"pivot"},
+    {"id":"pin","name":"Ось","shape":"cylinder","color":"#FFAC32","values":{"x":0,"y":0,"z":0.825,"size":0.32,"metal":0.51,"rough":0.27,"glow":0.28,"height":0.25,"tilt":90},"parent":"pivot"},
+    {"id":"washer","name":"Шайба","shape":"ring","color":"#1B1A2B","values":{"x":0,"y":0,"z":0.855,"size":0.42,"metal":0.24,"rough":0.27,"glow":0.018,"tilt":90},"parent":"pivot"},
+    {"id":"ball0","name":"Бильярдный шар 1","shape":"sphere","color":"#FFFFFF","values":{"x":-2.23,"y":1.396,"z":0,"size":0.83,"metal":0.08,"rough":0.22,"glow":0.125,"drag":0,"bounce":0.68,"friction":0.56,"mass":0.57,"roll":13},"body":"free","texture":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAEACAIAAAABSaAFAAAARUlEQVR4nO3TsQkAIBAEQWsws/8+7EewB23gQ0XhBzab6IIro9WwAgAAAAAAUsOaPewk5F0OwA3I+6g/lwMAAAAAgMewARfzaDeDKO8VAAAAAElFTkSuQmCC"},
+    {"id":"ball1","name":"Бильярдный шар 2","shape":"sphere","color":"#FFFFFF","values":{"x":-1.28,"y":1.46,"z":0,"size":1.04,"metal":0.08,"rough":0.22,"glow":0.125,"drag":0,"bounce":0.68,"friction":0.56,"mass":1.12,"roll":42},"body":"free","texture":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAEACAIAAAABSaAFAAAARElEQVR4nO3WMQ0AIBAEQVSgBu04wQEewMCXJHw+k1w35TXb+ljhGgAAAPAUzp7h6kPOPwAAAAAAwG/IWa8KGQAAQBm4Qolk13o9BikAAAAASUVORK5CYII="},
+    {"id":"ball2","name":"Бильярдный шар 3","shape":"sphere","color":"#FFAC32","values":{"x":-0.2,"y":1.514,"z":0,"size":1.2,"metal":0.87,"rough":0.22,"glow":0.018,"drag":0,"bounce":0.68,"friction":0.56,"mass":1.73},"body":"free"},
+    {"id":"ball3","name":"Бильярдный шар 4","shape":"sphere","color":"#FFFFFF","values":{"x":1.16,"y":1.149,"z":0,"size":0.87,"metal":0.08,"rough":0.22,"glow":0.125,"drag":0,"bounce":0.68,"friction":0.56,"mass":0.66,"roll":100},"body":"free","texture":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAEACAIAAAABSaAFAAAARElEQVR4nO3WMQ0AIBAEQXSABPy3KMIDGPiShM9nkuumvGbb6DNcAwAAAJ7C2Stcfcj5BwAAAAAA+A0561UhAwAAKAMXWhNt3Xt/9d4AAAAASUVORK5CYII="},
+    {"id":"ball4","name":"Бильярдный шар 5","shape":"sphere","color":"#FFFFFF","values":{"x":2.28,"y":1.26,"z":0,"size":1.02,"metal":0.08,"rough":0.22,"glow":0.125,"drag":0,"bounce":0.68,"friction":0.56,"mass":1.06,"roll":129},"body":"free","texture":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAEACAIAAAABSaAFAAAARUlEQVR4nO3TsQkAIBAEQWsws/8+7EewB23gQ0XhBzab6IIro9WwAgAAAAAAUsOaPewk5F0OwA3I+6g/lwMAAAAAgMewARfzaDeDKO8VAAAAAElFTkSuQmCC"}
+  ]
+}
