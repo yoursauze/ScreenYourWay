@@ -174,6 +174,10 @@ internal partial class AtlasWindow : Window
         long now = Environment.TickCount64;
         if (now < nextStatus) return;
         nextStatus = now + 250;
+        bool hiddenWidgets=controller.Custom?.Document.ShowWidgets==false;
+        Handles.Visibility=hiddenWidgets ? Visibility.Hidden : Visibility.Visible;
+        Scene3D.ToolTip=hiddenWidgets ? "Виджеты скрыты в «Свет, вода и погода». Откройте 3D, чтобы включить их." :
+            "Собрать 3D-сцену или вернуть водоблок";
         Scene3D.Content = controller.AssistantDraft != null ? "3D • ИИ" : controller.Custom == null ? "3D" : "3D ✓";
         if (controller.SceneFailure != null)
         {

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "landscape": "orbit",
+  "showWidgets": false,
+  "objects": [],
+  "world": {
+    "ocean": false,
+    "values": {
+      "power": 1.1,
+      "fillPower": 1,
+      "rimPower": 1.2,
+      "fall": 0.5,
+      "waves": 0.4,
+      "wind": 0
+    }
+  },
+  "nodes": [
+    { "id": "cpu", "op": "map", "a": "cpu.load", "high": 100 },
+    { "id": "activity", "op": "smooth", "a": "cpu", "low": 1.2 },
+    { "id": "sunlight", "op": "scale", "a": "activity", "low": 0.55, "high": 1.65, "target": "world.power" },
+    { "id": "cityLights", "op": "scale", "a": "activity", "low": 0.45, "high": 1.95, "target": "world.rimPower" },
+    { "id": "ram", "op": "map", "a": "ram.load", "high": 100 },
+    { "id": "humidity", "op": "smooth", "a": "ram", "low": 4 },
+    { "id": "cloudCover", "op": "scale", "a": "humidity", "low": 0.15, "high": 0.85, "target": "world.fall" },
+    { "id": "gpu", "op": "map", "a": "gpu.load", "high": 100 },
+    { "id": "radiance", "op": "smooth", "a": "gpu", "low": 1.8 },
+    { "id": "atmosphere", "op": "scale", "a": "radiance", "low": 0.4, "high": 1.6, "target": "world.fillPower" },
+    { "id": "sunrise", "op": "wave", "a": "time", "low": 46, "high": 0.21, "target": "world.waves" },
+    { "id": "jetStream", "op": "wave", "a": "time", "low": 31, "high": 0.25 },
+    { "id": "drift", "op": "scale", "a": "jetStream", "low": -1, "high": 1, "target": "world.wind" }
+  ]
+}

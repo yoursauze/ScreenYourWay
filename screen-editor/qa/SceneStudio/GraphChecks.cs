@@ -2,8 +2,12 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Runtime.InteropServices;
+using SceneEngine.LiveScenes;
 
 namespace JungleScreen.Scenes;
 
@@ -153,15 +157,13 @@ internal static partial class Checks
         graph.Select(null);
         graph.Commit(false);
         Check(graph.Nodes.Length==7 && copy.Nodes.Length==6,"graph isolated draft");
-        graph=new NodeWindow(pulse);
-        graph.Select(pulse.Nodes[2]);
-        var root=(FrameworkElement)graph.Content;
-        root.Measure(new Size(1170,715)); root.Arrange(new Rect(0,0,1170,715)); root.UpdateLayout();
-        var frame=new RenderTargetBitmap(1170,715,96,96,PixelFormats.Pbgra32);
-        frame.Render(root);
-        var encoder=new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(frame));
-        using(var output=File.Create(Path.Combine(dir,"graph.png"))) encoder.Save(output);
+        NodeEditorTests(pulse,(name,frame)=>
+        {
+            var encoder=new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using var output=File.Create(Path.Combine(dir,name+".png"));
+            encoder.Save(output);
+        });
         var window=new StudioWindow(copy,demo:true,sceneTitle:"Флаг");
         window.MaterialPanel.IsExpanded=true;
         Snapshot(window,dir,"cloth",1200,780,50);
@@ -170,5 +172,221 @@ internal static partial class Checks
         sim.Reset(new(1,[floor,ball]));
         for(int i=0;i<120;i++) sim.Step(new(),WindowsSignals.Simulate(50),1d/30);
         Check(Math.Abs(sim["ball"].Position.Y-.6)<.01,"narrow floor respects width and thickness");
+    }
+
+    private static void NodeEditorTests(Scene pulse,Action<string,BitmapSource> capture)
+    {
+        var initial=pulse.Nodes.ToArray();
+        var graph=new NodeWindow(pulse);
+        graph.Select(pulse.Nodes[2]);
+        var root=(FrameworkElement)graph.Content;
+        static IEnumerable<FrameworkElement> Elements(FrameworkElement element)
+        {
+            yield return element;
+            foreach (var child in LogicalTreeHelper.GetChildren(element).OfType<FrameworkElement>())
+                foreach (var item in Elements(child)) yield return item;
+        }
+        T Find<T>(string id) where T:FrameworkElement => Elements(root).OfType<T>()
+            .Single(item=>AutomationProperties.GetAutomationId(item)==id);
+        void Click(string id)
+        {
+            var button=Find<Button>(id);
+            Check(button.IsEnabled && AutomationProperties.GetName(button)!="","graph action "+id);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        void Frame(string name,int width,int height,string selected)
+        {
+            root.Measure(new Size(width,height));
+            root.Arrange(new Rect(0,0,width,height));
+            root.UpdateLayout();
+            var frame=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            frame.Render(root);
+            capture(name,frame);
+            var card=Find<Button>("Card."+selected);
+            var area=Find<ScrollViewer>("Board");
+            var bounds=card.TransformToAncestor(area).TransformBounds(new Rect(card.RenderSize));
+            Check(bounds.Left>=0 && bounds.Top>=0 && bounds.Right<=area.ViewportWidth && bounds.Bottom<=area.ViewportHeight,
+                name+" selected node visible");
+            foreach (string id in new[] { "Status","Result","Commit","Undo","Done" })
+            {
+                var part=Find<FrameworkElement>(id);
+                var box=part.TransformToAncestor(root).TransformBounds(new Rect(part.RenderSize));
+                Check(box.Width>0 && box.Height>0 && new Rect(root.RenderSize).Contains(box),name+" visible "+id);
+            }
+        }
+        string Status() => Find<TextBlock>("Status").Text;
+        string Reading(string id) => AutomationProperties.GetItemStatus(Find<Button>("Card."+id));
+        Frame("graph",1170,715,"volume");
+        Frame("graph-compact",800,480,"volume");
+        var viewport=Find<ScrollViewer>("Board");
+        var bar=(System.Windows.Controls.Primitives.ScrollBar)viewport.Template.FindName("PART_HorizontalScrollBar",viewport);
+        Check(bar.ActualWidth>=viewport.ViewportWidth-1 && !bar.Track.IsDirectionReversed,"compact horizontal navigation");
+        var route=Find<TextBlock>("Route").Text;
+        Check(route.Contains("Загрузка CPU") && route.Contains("heat") && route.Contains("Ядро · CPU") &&
+            route.Contains(Catalog.Properties["height"].Title),"Pulse readable route");
+        Find<Slider>("Test").Value=100;
+        Check(Reading("volume")==1.42.ToString("0.###"),"live graph reads full input");
+        Find<Slider>("Test").Value=50;
+        Find<Slider>("Time").Value=3.5;
+        Check(Reading("cycle")=="1" && Reading("volume")==1.11.ToString("0.###"),"independent time and load");
+        Find<Slider>("Time").Value=0;
+
+        Click("Output.heat");
+        Click("Output.heat");
+        Check(!Find<Button>("Undo").IsEnabled && graph.Nodes.SequenceEqual(initial),"cancel pending connection");
+        Click("Card.heat");
+        Find<ComboBox>("InputA").SelectedValue="volume";
+        Check(Status().Contains("Цикл") && graph.Nodes.SequenceEqual(initial),"cycle reported while editing input");
+        Click("Undo");
+        Check((string)Find<ComboBox>("InputA").SelectedValue=="cpu" && !Find<Button>("Undo").IsEnabled,
+            "discard provisional input without a history step");
+        Click("Branch.heat");
+        Find<ComboBox>("Operation").SelectedValue="add";
+        Find<ComboBox>("Destination").SelectedValue="sun";
+        Find<ComboBox>("Property").SelectedValue="height";
+        Click("Commit");
+        Check(Status().Contains("volume") && graph.Nodes.SequenceEqual(initial),"duplicate target names owner and keeps graph");
+        Find<ComboBox>("Property").SelectedValue="glow";
+        Click("Commit");
+        var branch=graph.Nodes.Last();
+        Check(graph.Nodes.Length==initial.Length+1 && branch is { A:"heat", B:"one", Target:"sun.glow" },
+            "new branch preserves source");
+        viewport.ScrollToTop();
+        root.UpdateLayout();
+        Click("Output.heat");
+        viewport.ScrollToBottom();
+        root.UpdateLayout();
+        Click("Input."+branch.Id+".B");
+        Check(graph.Nodes.Last()==(branch with { B="heat" }) && Reading(branch.Id)=="1","replace B only");
+        Frame("graph-binary",1170,715,branch.Id);
+        Point End(string port) => ((PathGeometry)Find<System.Windows.Shapes.Path>("Wire."+branch.Id+"."+port).Data)
+            .Figures.Single().Segments.OfType<BezierSegment>().Last().Point3;
+        Check(End("A").Y<End("B").Y,"same source reaches two distinct input ports");
+        var linked=graph.Nodes.ToArray();
+        Click("Output."+branch.Id);
+        viewport.ScrollToTop();
+        root.UpdateLayout();
+        Check(AutomationProperties.GetHelpText(Find<Button>("Input.heat.A")).Contains("цикл"),"cycle warning on destination");
+        Click("Input.heat.A");
+        Check(Status().Contains("Цикл") && graph.Nodes.SequenceEqual(linked),"cycle rejected atomically");
+        Frame("graph-cycle",800,480,branch.Id);
+        Click("Undo");
+        Check(graph.Nodes.Last()==branch,"undo skips rejected link");
+        Click("Redo");
+        Check(graph.Nodes.SequenceEqual(linked),"redo restores both inputs");
+        Click("Output.cpu");
+        Click("Input."+branch.Id+".A");
+        Check(graph.Nodes.Last()==(linked.Last() with { A="cpu" }),"replace A only");
+        Click("Undo");
+        Click("Undo");
+        Click("Undo");
+        Check(graph.Nodes.SequenceEqual(initial) && pulse.Nodes.SequenceEqual(initial),"undo branch, original untouched");
+
+        graph.Select(initial[2]);
+        Find<TextBox>("High").Text="NaN";
+        Click("Commit");
+        Check(Status().Contains("число") && graph.Nodes.SequenceEqual(initial),"invalid parameter keeps graph");
+        Find<TextBox>("High").Text="1,8";
+        Check(Find<TextBlock>("Result").Text.Contains(1.3.ToString("0.###")) && graph.Nodes.SequenceEqual(initial),
+            "preview before commit with decimal comma");
+        Click("Commit");
+        var studio=new StudioWindow(pulse.Snapshot(),demo:true);
+        studio.Test.Value=100;
+        studio.ApplyNodes(graph.Nodes);
+        Check(studio.View.Value("sun","height")==1.8,"studio applies graph");
+        studio.UndoClick(studio,new());
+        Check(studio.View.Value("sun","height")==1.42 && !studio.Undo.IsEnabled,"single studio undo restores Pulse");
+        studio.ManualValue("rimPower");
+        studio.Test.Value=0;
+        Check(Math.Abs(studio.View.Environment["rimPower"]-2.7)<1e-6,"manual control preserves the displayed output");
+        studio.UndoClick(studio,new());
+        Check(Math.Abs(studio.View.Environment["rimPower"]-.2)<1e-6,"undo restores world driver and signal response");
+    }
+}
+
+internal partial class StudioWindow
+{
+    internal static void CheckDraftFrames(Action<bool,string> check)
+    {
+        var editor=new StudioWindow(Scene.Read(Program.Pulse),demo:true);
+        using (var renderer=new LiveSceneRenderer(Path.Combine(AppContext.BaseDirectory,"assets","live-scenes")))
+        {
+            CheckTimedFrame(check);
+            // The renderer's ownership guard fails before a second GL context is opened.
+            editor.EnsureStandalone();
+            check(editor.standaloneThread!.Join(5000) && editor.startupError!=null,
+                "3D · занятый контекст отклоняет автономный запуск");
+        }
+        try
+        {
+            var failed=editor.standaloneThread;
+            editor.EnsureStandalone();
+            var retry=editor.standaloneThread!;
+            editor.EnsureStandalone();
+            check(retry!=failed && retry==editor.standaloneThread && editor.startupError==null,
+                "3D · повторный запуск после ошибки создаёт единственный поток");
+            var feed=editor.standalone!;
+            feed.Set(new(editor.scene.Snapshot(),editor.sample,false));
+            var bitmap=new WriteableBitmap(960,480,96,96,PixelFormats.Bgr32,null);
+            string? error=null;
+            check(SpinWait.SpinUntil(()=>feed.TryRead(bitmap,out error) || error!=null ||
+                Volatile.Read(ref editor.startupError)!=null,10000) && error==null && editor.startupError==null,
+                "3D · автономный поток после перезапуска отдаёт кадр");
+        }
+        finally
+        {
+            editor.finished=true;
+            check(editor.standaloneThread!.Join(5000),"3D · автономный поток завершён");
+        }
+    }
+
+    private static void CheckTimedFrame(Action<bool,string> check)
+    {
+        var doc=new Scene(1,[new("ball","sphere","Шар","#FFFFFF")])
+        {
+            Nodes=[new("level","map","cpu.load",High:100),
+                new("cycle","wave","time",Low:.4,High:0),
+                new("strength","mul","cycle","level",Target:"world.power"),
+                new("diameter","scale","strength",Low:1,High:2,Target:"ball.size")]
+        };
+        var feed=new StudioFeed();
+        var window=new StudioWindow(doc,demo:true) { Feed=feed, submitted=doc.Snapshot(),
+            screen=new WriteableBitmap(960,480,96,96,PixelFormats.Bgr32,null) };
+        window.Accurate.IsChecked=window.Motion.IsChecked=true;
+        window.Test.Value=75;
+        using var worker=new StudioFeed.Worker(feed);
+        var current=new StudioFeed.Request(window.submitted,WindowsSignals.Simulate(25),true,"ball");
+        feed.Set(new(window.submitted,new StudioCheck.SampleOnRead(0,()=>feed.Set(current)),true,"ball"));
+        worker.Tick(0);
+        var buffer=new StudioFeed.Readout();
+        bool Stale() => feed.TryRead(window.screen,out var failure) || failure!=null || feed.TryReadControls(ref buffer);
+        check(ReferenceEquals(feed.Current,current) && !Stale(),"3D · смена сигнала внутри расчёта отбрасывает запоздавший кадр");
+        worker.Tick(.02);
+        feed.Set(current with { Sample=window.sample });
+        check(!Stale(),"3D · новый запрос той же сцены отвергает старые пиксели и показания");
+        static double Power(double t) => .75*(.5-.5*Math.Cos(Math.Tau*t/.4));
+        worker.Tick(.04);
+        bool first=feed.TryRead(window.screen,out var error);
+        worker.Tick(.08);
+        check(first && error==null && feed.TryReadControls(ref buffer) &&
+            Math.Abs(buffer.WorldValues["power"]-Power(.04))<1e-12,
+            "3D · готовность второго кадра не заменяет показания первого");
+        window.nextReadout=long.MaxValue; // between two text refreshes
+        window.ReadDisplay();
+        var pixels=new byte[960*480*4];
+        var reference=new byte[pixels.Length];
+        window.screen.CopyPixels(pixels,960*4,0);
+        using var expected=new GpuScene(doc);
+        expected.Render(WindowsSignals.Simulate(75),.08,reference);
+        var words=MemoryMarshal.Cast<byte,uint>(reference.AsSpan());
+        JungleFramePixels.CopyBgrx(words,words);
+        check(pixels.Zip(reference,(a,b)=>Math.Abs(a-b)).Max()<=1,"3D · пиксели OpenGL при 75% и 80 мс");
+        double value=Power(.08);
+        window.Sample(); // the one-second timer must leave the displayed GL frame intact
+        bool shown=window.worldLabels["power"].Value.Text==value.ToString("0.##") &&
+            window.numbers["size"].Text==(1+value).ToString("0.##");
+        window.ManualValue("power");
+        check(shown && Math.Abs(doc.World["power"]-value)<1e-12 && doc.Nodes[2].Target=="",
+            "3D · обновление сигнала сохраняет показания и точное ручное значение волны");
     }
 }

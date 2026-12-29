@@ -74,10 +74,60 @@ internal partial class StudioWindow
         foreach (var (key,value) in anchor) grabbed.Values[key] = value;
     }
 
+    private readonly Dictionary<string,(TextBlock Title,TextBlock Value,Button Manual)> worldLabels=new();
+
+    private void EnvironmentClick(object sender,RoutedEventArgs e)
+    {
+        EnvironmentPanel.IsExpanded=true;
+        EnvironmentPanel.BringIntoView();
+        Landscape.Focus();
+    }
+
+    private void WorldInfo()
+    {
+        bool effects=scene.Landscape!="none";
+        SceneHint.Visibility=effects ? Visibility.Visible : Visibility.Collapsed;
+        SceneName.Content=Scenery.Kinds[scene.Landscape];
+        EnvironmentHelp.Visibility=effects ? Visibility.Visible : Visibility.Collapsed;
+        EnvironmentHelp.Text=scene.Objects.Count>0
+            ? "Выберите объект слева, чтобы открыть его свойства."
+            : "Для настройки модели добавьте объект или импортируйте GLB.";
+        bool models=scene.Objects.Count!=0;
+        Water.Visibility=effects && !models && !scene.World.Ocean ? Visibility.Collapsed : Visibility.Visible;
+        Snow.Visibility=scene.Landscape is "orbit" or "rain" ? Visibility.Collapsed : Visibility.Visible;
+        Snow.ToolTip=scene.Landscape=="fjord" ? "Показывать снегопад" : "Вместо дождя идёт снег";
+        bool driven=false;
+        foreach (var (key,fields) in worldLabels)
+        {
+            var node=scene.Nodes.FirstOrDefault(n=>n.Target=="world."+key);
+            bool active=node!=null;
+            driven|=active;
+            var slider=environment[key];
+            string label=Scenery.Title(scene.Landscape,key);
+            fields.Title.Text=label;
+            fields.Title.ToolTip=label+" · world."+key;
+            AutomationProperties.SetName(slider,label);
+            AutomationProperties.SetName(fields.Manual,label+" · перейти на ручное управление");
+            fields.Manual.Visibility=active ? Visibility.Visible : Visibility.Collapsed;
+            slider.Visibility=active ? Visibility.Collapsed : Visibility.Visible;
+            ((FrameworkElement)fields.Title.Parent).Visibility=effects && !models && !active &&
+                !Scenery.Primary(key) && !scene.World.Ocean ? Visibility.Collapsed : Visibility.Visible;
+            double value=HasDraftValues ? controls.WorldValues[key] : View.Environment[key];
+            fields.Value.Tag=value;
+            fields.Value.Text=value.ToString("0.##");
+            fields.Value.Foreground=(Brush)FindResource(active?"Accent":"Ink");
+            fields.Value.ToolTip=active ? $"Узел {node!.Id}. Нажмите для настройки" : "Ручное значение";
+            fields.Value.Focusable=active;
+            fields.Value.Cursor=active ? Cursors.Hand : Cursors.Arrow;
+        }
+        DrivenHint.Visibility=driven ? Visibility.Visible : Visibility.Collapsed;
+        DrivenHint.Text="Нажмите фиолетовое число, чтобы открыть узел. Кнопка «Вручную» отключит эту связь.";
+    }
+
     private void BuildWorld()
     {
         Body.ItemsSource = new Choice[] { new("fixed","Закрепить"), new("free","Свободное падение"), new("float","Плавать на воде") };
-        foreach (var (key, r) in World.Ranges)
+        foreach (var (key, r) in World.Ranges.OrderByDescending(pair=>Scenery.Primary(pair.Key)))
         {
             var row = new DockPanel { Margin = new(0,4,0,4) };
             var number = new TextBlock { Width = 44, TextAlignment = TextAlignment.Right, Foreground = Brushes.White };
@@ -86,8 +136,30 @@ internal partial class StudioWindow
             AutomationProperties.SetName(slider,r.Title);
             DockPanel.SetDock(number, Dock.Right);
             row.Children.Add(number);
-            row.Children.Add(new TextBlock { Text = r.Title, Width = 93, Foreground = Brushes.White });
-            row.Children.Add(slider);
+            var title = new TextBlock { Text = r.Title, Width = 99, Foreground = Brushes.White };
+            var manual=new Button { Content="Вручную", Padding=new(3,1,3,1), Background=(Brush)FindResource("Raised"),
+                ToolTip="Оставить текущее значение и снять связь. Ctrl+Z вернёт её." };
+            manual.Click+=(_,_)=>ManualValue(key);
+            worldLabels[key]=(title,number,manual);
+            void ShowDriver()
+            {
+                if (scene.Nodes.FirstOrDefault(n=>n.Target=="world."+key) is not {} node) return;
+                var dialog=new NodeWindow(scene) { Owner=this };
+                dialog.Select(node);
+                if (dialog.ShowDialog()==true) ApplyNodes(dialog.Nodes);
+            }
+            number.MouseLeftButtonUp+=(_,_)=>ShowDriver();
+            number.KeyDown+=(_,e)=>
+            {
+                if (e.Key!=Key.Enter && e.Key!=Key.Space) return;
+                e.Handled=true;
+                ShowDriver();
+            };
+            row.Children.Add(title);
+            var input=new Grid();
+            input.Children.Add(slider);
+            input.Children.Add(manual);
+            row.Children.Add(input);
             WorldSliders.Children.Add(row);
             environment[key] = slider;
             number.Text = r.Default.ToString("0.##");
@@ -102,8 +174,26 @@ internal partial class StudioWindow
         }
     }
 
+    internal void ManualValue(string key)
+    {
+        int i=Array.FindIndex(scene.Nodes,n=>n.Target=="world."+key);
+        if (i<0) return;
+        var range=World.Ranges[key];
+        double value=HasDraftValues ? controls.WorldValues[key] :
+            worldLabels[key].Value.Tag is double shown ? shown : View.Environment[key];
+        BeforeEdit();
+        scene.Nodes[i]=scene.Nodes[i] with { Target="" };
+        scene.World.Values[key]=Math.Clamp(value,range.Min,range.Max);
+        syncing=true;
+        environment[key].Value=scene.World.Values[key];
+        syncing=false;
+        Changed(true);
+    }
+
     private void SyncWorld()
     {
+        WithWidgets.IsChecked=scene.ShowWidgets;
+        Landscape.SelectedValue=scene.Landscape;
         Water.IsChecked = scene.World.Ocean;
         Snow.IsChecked = scene.World.Snow;
         foreach (var (k, slider) in environment) slider.Value = scene.World[k];
@@ -183,9 +273,7 @@ internal partial class StudioWindow
         Changed();
     }
 
-    private void Restart(object sender, RoutedEventArgs e) { View.Build(scene); Render(); }
-    private void PulseScene(object sender, RoutedEventArgs e) => Open(Program.Pulse);
-    private void TideScene(object sender, RoutedEventArgs e) => Open(Program.Tide);
+    private void Restart(object sender, RoutedEventArgs e) { submitted=null; View.Build(scene); Render(); }
     private void LoadDraft(object sender, RoutedEventArgs e)
     {
         if (Draft?.Invoke() is Scene draft && CanReplace())

@@ -9,7 +9,7 @@ namespace JungleScreen;
 internal static class JungleFramePixels
 {
     // Swap R and B directly into the locked surface. G and the fourth byte pass through.
-    private static void CopyBgrx(ReadOnlySpan<uint> rgba, Span<uint> bgrx)
+    internal static void CopyBgrx(ReadOnlySpan<uint> rgba, Span<uint> bgrx)
     {
         int i = 0;
         if (Avx2.IsSupported)

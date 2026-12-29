@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "landscape": "rain",
+  "showWidgets": false,
+  "world": {
+    "ocean": false,
+    "snow": false,
+    "values": {
+      "fall": 0.55,
+      "waves": 0.48,
+      "wind": -0.55,
+      "power": 1,
+      "fillPower": 1,
+      "rimPower": 1
+    }
+  },
+  "objects": [],
+  "nodes": [
+    { "id": "cpu", "op": "map", "a": "cpu.load", "low": 0, "high": 100 },
+    { "id": "shower", "op": "smooth", "a": "cpu", "low": 0.85 },
+    { "id": "rain", "op": "scale", "a": "shower", "low": 0.16, "high": 0.94, "target": "world.fall" },
+    { "id": "ripples", "op": "scale", "a": "shower", "low": 0.16, "high": 0.8, "target": "world.waves" },
+    { "id": "streetlamp", "op": "scale", "a": "shower", "low": 0.74, "high": 1.26, "target": "world.power" },
+    { "id": "gpu", "op": "map", "a": "gpu.load", "low": 0, "high": 100 },
+    { "id": "ballast", "op": "smooth", "a": "gpu", "low": 1.4 },
+    { "id": "neon", "op": "scale", "a": "ballast", "low": 0.48, "high": 1.52, "target": "world.fillPower" },
+    { "id": "gust", "op": "wave", "a": "time", "low": 14, "high": 0.18 },
+    { "id": "wind", "op": "scale", "a": "gust", "low": -0.92, "high": -0.18, "target": "world.wind" },
+    { "id": "flame", "op": "wave", "a": "time", "low": 6.7, "high": 0.29 },
+    { "id": "lanterns", "op": "scale", "a": "flame", "low": 0.92, "high": 1.08, "target": "world.rimPower" }
+  ]
+}

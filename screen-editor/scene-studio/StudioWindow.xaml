@@ -28,8 +28,7 @@
                     <Button x:Name="Apply" Content="В редактор" Click="SendScene" Foreground="{StaticResource Accent}" Visibility="Collapsed"/>
                     <Button Content="Импорт GLB" Click="ImportModel"/>
                     <Button Content="Новая" Click="NewScene"/>
-                    <Button Content="Орбита" Click="ExampleScene"/><Button Content="Маяк" Click="TideScene"/>
-                    <Button Content="Пульс" Click="PulseScene" ToolTip="Нагрузка CPU управляет материалом, светом и объёмом. Откройте «Узлы»."/>
+                    <Button Content="Библиотека сцен" Click="LibraryClick" Foreground="{StaticResource Accent}"/>
                     <Button Content="Открыть" Click="OpenScene"/>
                     <Button Content="Сохранить как…" Click="SaveScene" Style="{StaticResource SolidButton}" Margin="8,0,0,0"/>
                 </StackPanel>
@@ -52,13 +51,17 @@
                     <Button x:Name="Remove" Content="Удалить объект" Click="RemovePart" Margin="0,8"/>
                     <Separator Background="{StaticResource Outline}" Margin="0,6,0,14"/>
                     <TextBlock x:Name="ReadingTitle" Text="Данные Windows" FontWeight="SemiBold"/>
-                    <ScrollViewer MaxHeight="71" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer x:Name="ReadingsPanel" MaxHeight="71" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <TextBlock x:Name="Readings" Style="{StaticResource Hint}" LineHeight="21" Margin="0,4"/>
                     </ScrollViewer>
                     <CheckBox x:Name="Hardware" Content="Датчики ЦП и GPU" Click="ModeChanged" Margin="0,4,0,8"/>
                     <CheckBox x:Name="Motion" Content="Движение" Click="ModeChanged" Margin="0,0,0,8"/>
                     <CheckBox x:Name="Simulate" Content="Тестовый сигнал" Click="ModeChanged"/>
                     <Slider x:Name="Test" Minimum="0" Maximum="100" Value="50" IsEnabled="False" AutomationProperties.Name="Тестовый уровень в процентах" ValueChanged="TestChanged" Margin="0,6,0,0"/>
+                </StackPanel>
+                <StackPanel x:Name="SceneHint" DockPanel.Dock="Top" Visibility="Collapsed">
+                    <TextBlock x:Name="EnvironmentLabel" Text="Окружение" Style="{StaticResource Hint}" Margin="0,6"/>
+                    <Button x:Name="SceneName" ToolTip="Настроить окружение" Click="EnvironmentClick" Background="{StaticResource Raised}"/>
                 </StackPanel>
                 <ListBox x:Name="Parts" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Ink}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="SelectPart">
                     <ListBox.ItemContainerStyle>
@@ -92,10 +95,15 @@
                 <StackPanel>
                     <Expander Header="Свет, вода и погода" Foreground="{StaticResource Accent}" Margin="0,0,0,14" x:Name="EnvironmentPanel">
                         <StackPanel Margin="0,8,0,0">
+                            <TextBlock Text="Окружение" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                            <ComboBox x:Name="Landscape" SelectedValuePath="Key" SelectionChanged="LandscapeChanged" AutomationProperties.Name="Окружение"/>
+                            <CheckBox x:Name="WithWidgets" Content="Виджеты поверх сцены" Click="LandscapeChanged" Margin="0,10,0,8" ToolTip="При выводе в редактор. Сохранённая раскладка не изменится."/>
                             <UniformGrid Columns="2">
                                 <CheckBox x:Name="Water" Content="Вода" Click="SetWeather"/>
                                 <CheckBox x:Name="Snow" Content="Снег" Click="SetWeather" ToolTip="Вместо дождя идёт снег"/>
                             </UniformGrid>
+                            <TextBlock x:Name="EnvironmentHelp" Style="{StaticResource Hint}" Margin="0,9,0,0"/>
+                            <TextBlock x:Name="DrivenHint" Style="{StaticResource Hint}" Margin="0,9,0,4"/>
                             <StackPanel x:Name="WorldSliders"/>
                         </StackPanel>
                     </Expander>
@@ -168,7 +176,7 @@
         <DockPanel>
             <Grid x:Name="Footer" DockPanel.Dock="Bottom" Margin="16,10,16,16">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="Камера" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal"><CheckBox x:Name="Accurate" Content="Кадр" Click="AccurateChanged" ToolTip="Точный кадр OpenGL 960 × 480 без виджетов. Для переноса мышью выключите." Margin="0,0,14,0"/><TextBlock Text="Камера" VerticalAlignment="Center"/></StackPanel>
                 <Slider x:Name="Camera" Grid.Column="1" Minimum="-180" Maximum="180" Margin="12,0" VerticalAlignment="Center" AutomationProperties.Name="Поворот камеры" ValueChanged="Rotate"/>
                 <Button Grid.Column="2" Content="Сброс" Click="ResetCamera"/>
             </Grid>
@@ -187,6 +195,7 @@
                 </Grid.Background>
                 <s:Stage x:Name="View" MouseLeftButtonDown="Pick" MouseMove="DragObject" MouseLeftButtonUp="EndMove" LostMouseCapture="LostMove"/>
                 <s:Precipitation x:Name="Rain" IsHitTestVisible="False"/>
+                <Image x:Name="OutputImage" Stretch="Uniform" Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality"/>
                 <TextBlock x:Name="Empty" Text="Выберите форму слева и добавьте первый объект" TextAlignment="Center" Margin="22" VerticalAlignment="Center" Style="{StaticResource Hint}"/>
             </Grid>
         </DockPanel>

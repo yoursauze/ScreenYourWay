@@ -10,9 +10,16 @@ internal partial class StudioWindow
     private void OpenNodes(object sender, RoutedEventArgs e)
     {
         var dialog = new NodeWindow(scene) { Owner=this };
-        if (dialog.ShowDialog()!=true || scene.Nodes.SequenceEqual(dialog.Nodes)) return;
+        if (active!=null && scene.Nodes.FirstOrDefault(n=>n.Target.StartsWith(active.Id+".",StringComparison.Ordinal)) is { } current)
+            dialog.Select(current);
+        if (dialog.ShowDialog()==true) ApplyNodes(dialog.Nodes);
+    }
+
+    internal void ApplyNodes(PatchNode[] nodes)
+    {
+        if (scene.Nodes.SequenceEqual(nodes)) return;
         BeforeEdit();
-        scene.Nodes=dialog.Nodes;
+        scene.Nodes=nodes.ToArray();
         Changed(true);
     }
 

@@ -48,6 +48,7 @@ internal partial class StudioWindow : Window
             Simulate.IsEnabled = Hardware.IsEnabled = false;
             Test.IsEnabled = true;
         }
+        ConfigureDisplay();
         BuildWorld();
         Shape.ItemsSource = Catalog.Shapes.Select(x => new Choice(x.Key, x.Value));
         Shape.SelectedIndex = 0;
@@ -170,7 +171,7 @@ internal partial class StudioWindow : Window
     internal void SendScene(object sender, RoutedEventArgs e)
     {
         if (applyScene == null) return;
-        if (scene.Objects.Count == 0) { MessageBox.Show(this, "Сначала добавьте объект."); return; }
+        if (scene.Objects.Count == 0 && scene.Landscape=="none") { MessageBox.Show(this, "Сначала добавьте объект."); return; }
         try
         {
             scene.Validate();
@@ -231,7 +232,10 @@ internal partial class StudioWindow : Window
         Apply.Content = "В редактор";
         syncing = true;
         scene = next;
+        submitted=null;
+        Accurate.IsChecked=scene.Landscape!="none";
         SyncWorld();
+        if (scene.Landscape!="none") EnvironmentPanel.IsExpanded=true;
         caption = name;
         dirty = revision != savedRevision;
         Camera.Value = next.Camera;
@@ -304,6 +308,7 @@ internal partial class StudioWindow : Window
 
     private void RebuildParts()
     {
+        submitted=null;
         Apply.Content = "В редактор";
         dirty = true;
         View.Build(scene);
@@ -312,7 +317,11 @@ internal partial class StudioWindow : Window
 
     private void SelectPart(object sender, SelectionChangedEventArgs e)
     {
-        if (!syncing) Inspect();
+        if (!syncing)
+        {
+            if (scene.Landscape!="none" && Parts.SelectedItem!=null) EnvironmentPanel.IsExpanded=false;
+            Inspect();
+        }
     }
 
     private void Inspect()
@@ -471,6 +480,7 @@ internal partial class StudioWindow : Window
     {
         Apply.Content = "В редактор";
         dirty = true;
+        submitted=null;
         if (rebuild) View.Build(scene);
         Render();
     }
@@ -479,23 +489,28 @@ internal partial class StudioWindow : Window
     {
         bool animate = IsLoaded && WindowState != WindowState.Minimized && Motion.IsChecked == true &&
             Dynamics.Moving(scene, sample);
-        View.Update(scene, sample, playing:animate);
+        View.Update(scene, sample, playing:animate && Accurate.IsChecked!=true);
+        WorldInfo();
         Rain.Draw(View.Environment, View.Time);
+        RefreshDisplay();
         Assistant.Visibility = Draft?.Invoke() == null ? Visibility.Collapsed : Visibility.Visible;
         if (animate && !animation.IsEnabled) clock.Restart();
-        animation.IsEnabled = animate;
+        animation.IsEnabled = animate && Accurate.IsChecked!=true;
         FileLabel.Text = caption + (dirty ? "  •" : "");
         State.Text = (Simulate.IsChecked == true ? "Тест" : "Windows") + $"   /   Объекты   {scene.Objects.Count} из {Catalog.Limit}";
         Remove.IsEnabled = active != null;
+        Remove.Visibility=scene.Objects.Count==0 ? Visibility.Collapsed : Visibility.Visible;
         Undo.IsEnabled = undo.Count > 0;
         Redo.IsEnabled = redo.Count > 0;
-        Empty.Visibility = scene.Objects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Empty.Visibility = scene.Objects.Count == 0 && scene.Landscape=="none" ? Visibility.Visible : Visibility.Collapsed;
         Add.IsEnabled = scene.Objects.Count < Catalog.Limit;
         if (active == null) return;
         foreach (var (key, number) in numbers)
         {
             bool bound = active.Links.ContainsKey(key) || active.Tracks.ContainsKey(key) || scene.Nodes.Any(n=>n.Target==active.Id+"."+key);
-            number.Text = View.Value(active.Id,key).ToString("0.##");
+            double value = HasDraftValues && controls.Selected==active.Id
+                ? controls.PartValues[key] : View.Value(active.Id,key);
+            number.Text = value.ToString("0.##");
             number.Foreground = (Brush)FindResource(bound ? "Accent" : "Ink");
             number.ToolTip = $"Базовое значение {active.Base(key)}. Настроить связь";
         }
@@ -518,7 +533,6 @@ internal partial class StudioWindow : Window
         if (CanReplace()) LoadScene(new(Catalog.Version, []), "Новая сцена");
     }
 
-    private void ExampleScene(object sender, RoutedEventArgs e) => Open(Program.Example);
     private void OpenScene(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Filter = Filter };
@@ -530,7 +544,7 @@ internal partial class StudioWindow : Window
         try
         {
             var parsed = Scene.Read(path);
-            if (CanReplace()) LoadScene(parsed, Path.GetFileName(path));
+            if (CanReplace()) LoadScene(parsed, Library.Catalog.FirstOrDefault(e=>e.Path==path)?.Title ?? Path.GetFileName(path));
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Не удалось открыть сцену"); }
     }
@@ -541,9 +555,7 @@ internal partial class StudioWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            if (string.Equals(dialog.FileName, Program.Example, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(dialog.FileName, Program.Pulse, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(dialog.FileName, Program.Tide, StringComparison.OrdinalIgnoreCase))
+            if (Library.Catalog.Any(e=>string.Equals(dialog.FileName,e.Path,StringComparison.OrdinalIgnoreCase)))
                 throw new IOException("Сохраните сцену под другим именем, чтобы оставить пример.");
             scene.Save(dialog.FileName);
             caption = Path.GetFileName(dialog.FileName);

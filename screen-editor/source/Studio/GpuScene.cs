@@ -10,6 +10,7 @@ namespace JungleScreen;
 // Reuse the hidden context, depth buffer and RGBA readback convention of the panel renderer.
 internal sealed partial class GpuScene : IDisposable
 {
+    private const int Width = 960, Height = 480;
     private const string Vertex = """
         #version 330
         in vec3 vertexPosition;
@@ -18,8 +19,9 @@ internal sealed partial class GpuScene : IDisposable
         in vec3 vertexNormal;
         uniform vec4 rowX, rowY, rowZ;
         uniform vec3 eye;
-        out vec3 normal, position;
-        uniform vec4 ocean;
+        centroid out vec3 normal;
+        out vec3 position;
+        uniform vec4 ocean, shoreline;
         float surface(vec2 p) {
             float x=p.x, z=p.y, t=ocean.z;
             return ocean.x + ocean.y*(.32*sin(2.4*x+1.1*z-2.*t)+.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
@@ -32,6 +34,13 @@ internal sealed partial class GpuScene : IDisposable
             position=p;
             vec3 right = normalize(cross(vec3(0,1,0), eye));
             vec3 up = cross(eye, right);
+            if (shoreline.w<0.) {
+                // Approximate reflection in the local wave tangent at each object's centre.
+                float h=shoreline.x+shoreline.y*(.32*sin(2.4*rowX.w+1.1*rowZ.w-2.*shoreline.z)
+                    +.17*sin(3.3*rowZ.w-rowX.w+2.5*shoreline.z)+.07*sin(6.*rowX.w+4.*rowZ.w-4.*shoreline.z));
+                p.y=2.*h-p.y;
+                p+=right*.018*sin(p.y*103.+shoreline.z*2.7+rowX.w);
+            }
             gl_Position = vec4(dot(p,right)/5.2, -dot(p,up)/2.6, -dot(p,eye)/24., 1.);
             normal = transpose(inverse(basis)) * vertexNormal;
             if (ocean.w > .5) normal=vec3(p.y-surface(p.xz+vec2(.02,0)),.02,p.y-surface(p.xz+vec2(0,.02)));
@@ -39,13 +48,23 @@ internal sealed partial class GpuScene : IDisposable
         """;
     private const string Fragment = """
         #version 330
-        in vec3 normal, position;
+        centroid in vec3 normal;
+        in vec3 position;
         in vec2 tex;
-        uniform vec4 lamp, ocean, fillLight, edgeLight, uv, pbr, emission, mapFlags;
+        uniform vec4 lamp, ocean, shoreline, fillLight, edgeLight, uv, pbr, emission, mapFlags;
         uniform sampler2D baseMap, packedMap, normalMap, emissionMap;
         uniform vec3 eye;
         uniform vec4 paint;
         out vec4 finalColor;
+        // A rotated grid within one pixel. Use regular (non-centroid) UV
+        // derivatives so the mip level stays stable across shared edges.
+        vec4 filterAlbedo(vec2 st) {
+            vec2 dx = dFdx(st), dy = dFdy(st);
+            vec2 a = (dx + 3.*dy)*.125, b = (3.*dx - dy)*.125;
+            dx *= .5; dy *= .5;
+            return .25*(textureGrad(baseMap, st-a, dx, dy) + textureGrad(baseMap, st+a, dx, dy)
+                      + textureGrad(baseMap, st-b, dx, dy) + textureGrad(baseMap, st+b, dx, dy));
+        }
         vec3 illuminate(vec4 source, vec3 tint, vec3 n, vec3 base, float metal, float rough) {
             vec3 d=source.xyz-position;
             vec3 l=d/max(.0001,length(d));
@@ -87,7 +106,7 @@ internal sealed partial class GpuScene : IDisposable
             }
             else {
                 vec2 st=tex*uv.x+uv.yz;
-                vec4 albedo=mapFlags.x>.5 ? texture(baseMap,st) : vec4(1.);
+                vec4 albedo=mapFlags.x>.5 ? filterAlbedo(st) : vec4(1.);
                 if (albedo.a*pbr.z<.4) discard;
                 vec3 base=paint.rgb*mix(vec3(1.),albedo.rgb,uv.w);
                 vec3 mr=mapFlags.y>.5 ? texture(packedMap,st).rgb : vec3(1.);
@@ -109,16 +128,32 @@ internal sealed partial class GpuScene : IDisposable
                 rgb+=illuminate(edgeLight,vec3(1.,.48,.16),n,base,metal,rough);
                 rgb+=mix(vec3(.15,.16,.28),base,metal)*pow(1.-max(0.,dot(n,eye)),3.);
             }
+            if (shoreline.w!=0.) {
+                float x=position.x,z=position.z,t=shoreline.z;
+                float above=position.y-shoreline.x-shoreline.y*(.32*sin(2.4*x+1.1*z-2.*t)
+                    +.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
+                if (above<0.) discard;
+                if (shoreline.w<0.) {
+                    float d=gl_FragCoord.y;
+                    float streak=.5+.3*sin(d*1.61+t*4.)+.2*sin(d*.72-t*1.8);
+                    finalColor=vec4(rgb*vec3(.62,.73,.85),(.3+.56*streak)*exp(-above*1.7));
+                    return;
+                }
+            }
             finalColor=vec4(rgb,1.);
         }
         """;
 
 
     private readonly Dynamics simulation = new();
-    private readonly World sourceWorld;
-    private readonly int ocean;
+    internal Dynamics FrameValues => simulation;
+    private World sourceWorld;
+    private readonly int ocean, shoreline;
+    private readonly bool lake;
     private readonly GpuMesh water;
     private readonly RenderTexture2D target;
+    private readonly LandscapeRenderer? background;
+    private SceneAntialias? antialias;
     private readonly Material original;
     private readonly Shader shader;
     private readonly int rowX, rowY, rowZ, paint;
@@ -127,11 +162,15 @@ internal sealed partial class GpuScene : IDisposable
     internal GpuScene(Scene scene)
     {
         sourceWorld = scene.World;
+        lake = scene.Landscape=="fjord" && sourceWorld.Ocean;
         simulation.Reset(scene);
         try
         {
-            target = Raylib.LoadRenderTexture(960, 480);
-            if (target.Id == 0 || !Rlgl.FramebufferComplete(target.Id)) throw new InvalidOperationException("3D framebuffer");
+            target = Raylib.LoadRenderTexture(Width, Height);
+            if (target.Id == 0 || target.Texture.Id == 0 || target.Depth.Id == 0 || !Rlgl.FramebufferComplete(target.Id))
+                throw new InvalidOperationException("3D framebuffer");
+            if (scene.Landscape!="none") background=new LandscapeRenderer(scene.Landscape);
+            if (scene.Objects.Count!=0 || sourceWorld.Ocean) antialias = SceneAntialias.TryCreate(Width, Height);
             shader = Raylib.LoadShaderFromMemory(Vertex, Fragment);
             if (shader.Id == 0 || shader.Id == Rlgl.GetShaderIdDefault()) throw new InvalidOperationException("3D shader");
             original = Raylib.LoadMaterialDefault();
@@ -140,15 +179,40 @@ internal sealed partial class GpuScene : IDisposable
             rowZ = Uniform("rowZ");
             paint = Uniform("paint");
             ocean = Uniform("ocean");
+            shoreline = Uniform("shoreline");
             InitMaps();
-            if (sourceWorld.Ocean) water = Upload(Ocean.Grid(160, 128));
-            var (sin, cos) = MathF.SinCos((float)scene.Camera * MathF.PI / 180);
-            Raylib.SetShaderValue(shader, Uniform("eye"), Vector3.Normalize(new(sin, .32f, cos)), ShaderUniformDataType.Vec3);
+            if (sourceWorld.Ocean && !lake) water = Upload(Ocean.Grid(160, 128));
+            SetCamera(scene.Camera);
             foreach (var part in scene.Objects)
             foreach (var item in Drawable.Split(part))
                 objects.Add((item, Upload(item.Geometry,item.Animated)));
         }
         catch { Dispose(); throw; }
+    }
+
+    private void SetCamera(double angle)
+    {
+        var (sin, cos) = MathF.SinCos((float)angle * MathF.PI / 180);
+        Raylib.SetShaderValue(shader, Uniform("eye"), Vector3.Normalize(new(sin, .32f, cos)), ShaderUniformDataType.Vec3);
+    }
+
+    // Only the editor calls this on the GL thread. Reuse the framebuffer, shaders and
+    // vertex buffers while dragging a slider. A change to a baked attribute requires upload.
+    internal bool TryEdit(Scene previous, Scene next)
+    {
+        if (previous.Landscape!=next.Landscape || previous.World.Ocean!=next.World.Ocean ||
+            previous.Objects.Count!=next.Objects.Count) return false;
+        for (int i=0;i<next.Objects.Count;i++)
+        {
+            var a=previous.Objects[i];
+            var b=next.Objects[i];
+            if (a.Id!=b.Id || a.Shape!=b.Shape || a.Color!=b.Color || a.Clip!=b.Clip ||
+                !ReferenceEquals(a.Geometry,b.Geometry) || !ReferenceEquals(a.Texture,b.Texture)) return false;
+        }
+        sourceWorld=next.World;
+        simulation.Reset(next);
+        if (previous.Camera!=next.Camera) SetCamera(next.Camera);
+        return true;
     }
 
     private int Uniform(string name)
@@ -209,43 +273,23 @@ internal sealed partial class GpuScene : IDisposable
 
     internal void Render(IReadOnlyDictionary<string,double?> sample, double elapsed, byte[] rgba)
     {
-        if (rgba.Length != 960 * 480 * 4) throw new ArgumentException(nameof(rgba));
-        var material = original;
-        material.Shader = shader;
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (rgba.Length != Width * Height * 4) throw new ArgumentException(nameof(rgba));
+        simulation.Step(sourceWorld, sample, elapsed);
         Raylib.BeginTextureMode(target);
         try
         {
-            Raylib.ClearBackground(new Color(16, 17, 20, 255));
-            Raylib.DrawCircleGradient(new Vector2(480, 240), 560, new Color(30,43,66,255), new Color(16,17,20,255));
-            Rlgl.DrawRenderBatchActive();
-            Rlgl.EnableDepthTest();
-            Rlgl.DisableBackfaceCulling();
-            simulation.Step(sourceWorld, sample, elapsed);
-            var world=simulation.Environment;
-            Set(keyLight, new((float)world["lightX"],(float)world["lightY"],(float)world["lightZ"],(float)world["power"]));
-            Set(fillLight, new((float)world["fillX"],(float)world["fillY"],(float)world["fillZ"],(float)world["fillPower"]));
-            Set(edgeLight, new((float)world["rimX"],(float)world["rimY"],(float)world["rimZ"],(float)world["rimPower"]));
-            if (world.Ocean)
+            antialias?.Bind();
+            DrawScene();
+            if (antialias != null && !antialias.Resolve(target))
             {
-                Set(rowX, new(1,0,0,0));
-                Set(rowY, new(0,1,0,0));
-                Set(rowZ, new(0,0,1,0));
-                Set(ocean, new((float)world["water"], (float)world["waves"],
-                    (float)(simulation.Time * (1 + Math.Abs(world["wind"]) * .35)), 1));
-                Raylib.DrawMesh(water, material, Matrix4x4.Identity);
+                // Resolve rebound the native target. Replay without advancing time.
+                antialias.Dispose();
+                antialias = null;
+                Rlgl.EnableBackfaceCulling();
+                DrawScene();
             }
-            Set(ocean, Vector4.Zero);
-            foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
-            Rlgl.DisableDepthTest();
-            for (int i = 0; i < 420 * world["fall"]; i++)
-            {
-                var (x,y) = world.Drop(i, simulation.Time);
-                int px = (int)(960*x), py = (int)(480*(1-y));
-                if (world.Snow) Raylib.DrawCircle(px,py,1+i%3,new Color(228,248,255,190));
-                else Raylib.DrawLine(px,py,px+(int)(world["wind"]*1.6),py-12,new Color(165,212,255,110));
-            }
-            Rlgl.DrawRenderBatchActive();
-            LiveSceneRenderer.ReadPixels(960, 480, rgba);
+            LiveSceneRenderer.ReadPixels(Width, Height, rgba);
         }
         finally
         {
@@ -254,6 +298,63 @@ internal sealed partial class GpuScene : IDisposable
             Raylib.EndTextureMode();
         }
         Raylib.PollInputEvents();
+    }
+
+    private void DrawScene()
+    {
+        var world = simulation.Environment;
+        DrawBackground(world, simulation.Time);
+        Rlgl.DrawRenderBatchActive();
+        Rlgl.EnableDepthTest();
+        Rlgl.DisableBackfaceCulling();
+        var material = original;
+        material.Shader = shader;
+        Set(keyLight, new((float)world["lightX"],(float)world["lightY"],(float)world["lightZ"],(float)world["power"]));
+        Set(fillLight, new((float)world["fillX"],(float)world["fillY"],(float)world["fillZ"],(float)world["fillPower"]));
+        Set(edgeLight, new((float)world["rimX"],(float)world["rimY"],(float)world["rimZ"],(float)world["rimPower"]));
+        if (world.Ocean && !lake)
+        {
+            Set(rowX, new(1,0,0,0));
+            Set(rowY, new(0,1,0,0));
+            Set(rowZ, new(0,0,1,0));
+            Set(ocean, new((float)world["water"], (float)world["waves"],
+                (float)(simulation.Time * (1 + Math.Abs(world["wind"]) * .35)), 1));
+            Raylib.DrawMesh(water, material, Matrix4x4.Identity);
+        }
+        Set(ocean, Vector4.Zero);
+        if (lake)
+        {
+            var plane=new Vector4((float)world["water"],(float)world["waves"],
+                (float)(simulation.Time*(1+Math.Abs(world["wind"])*.35)), -1);
+            Set(shoreline,plane);
+            foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
+            plane.W=1;
+            Set(shoreline,plane);
+        }
+        foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
+        Rlgl.DisableDepthTest();
+        for (int i = 0; background==null && i < 420 * world["fall"]; i++)
+        {
+            var (x,y) = world.Drop(i, simulation.Time);
+            var p = new Vector2((float)(Width*x), (float)(Height*(1-y)));
+            if (world.Snow) Raylib.DrawCircleV(p, 1+i%3, new Color(228,248,255,190));
+            else Raylib.DrawLineV(p, p + new Vector2((float)(world["wind"]*1.6), -12), new Color(165,212,255,110));
+        }
+        Rlgl.DrawRenderBatchActive();
+    }
+
+    // Environment shader hook. Keep the current 960x480 framebuffer bound and
+    // finish any shader mode here, before the depth-tested water and meshes.
+    private void DrawBackground(World world, double seconds)
+    {
+        Raylib.ClearBackground(new Color(16, 17, 20, 255));
+        if (background!=null)
+        {
+            background.Draw(world,seconds,Width,Height);
+            return;
+        }
+        Raylib.DrawCircleGradient(new Vector2(Width / 2f, Height / 2f), 560,
+            new Color(30,43,66,255), new Color(16,17,20,255));
     }
 
     private void Set(int location, Vector4 value) =>
@@ -273,6 +374,8 @@ internal sealed partial class GpuScene : IDisposable
         }
         foreach(var map in maps.Values) Raylib.UnloadTexture(map);
         if (shader.Id != 0 && shader.Id != Rlgl.GetShaderIdDefault()) Raylib.UnloadShader(shader);
+        background?.Dispose();
+        antialias?.Dispose();
         if (target.Id != 0) Raylib.UnloadRenderTexture(target);
     }
 }

@@ -79,6 +79,6 @@ internal sealed class Drawable
     }
 
     internal float Factor(BodyState b, string key, float fallback) =>
-        Part.Values.ContainsKey(key) || Part.Links.ContainsKey(key) || Part.Tracks.ContainsKey(key) ||
+        b.Part.Values.ContainsKey(key) || b.Part.Links.ContainsKey(key) || b.Part.Tracks.ContainsKey(key) ||
         b.Driven.Contains(key) ? (float)b[key] : fallback;
 }

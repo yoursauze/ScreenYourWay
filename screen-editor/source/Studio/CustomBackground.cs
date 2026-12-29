@@ -24,12 +24,12 @@ internal partial class AtlasWindow
         }
         try
         {
-            var editor = new StudioWindow(current?.Document.Snapshot() ?? Scene.Read(Scenes.Program.Example),
+            var editor = new StudioWindow(current?.Document.Snapshot() ?? Scene.Read(Scenes.Program.Startup),
                 (doc, hardware, motion) =>
                 {
                     controller.SetCustom(new(doc, hardware && !isolated, motion, isolated));
                     Scene3D.Content = "3D ✓";
-                }, isolated) { Owner = this, Draft = () => controller.AssistantDraft };
+                }, isolated, current==null ? Scenes.Program.StartupName : "Сцена на экране") { Owner = this, Feed = controller.Feed, Draft = () => controller.AssistantDraft };
             if (current != null) editor.Resume(current.Hardware, current.Motion);
             editor.ShowDialog();
         }
@@ -116,7 +116,7 @@ internal sealed class CustomBackground : IDisposable
             sample = signals?.Read() ?? WindowsSignals.Simulate(50);
             nextSample = seconds + 1;
         }
-        bool animate = selection.Motion && Dynamics.Moving(selection.Document, sample!);
+        bool animate = selection.Motion && (selection.Document.Landscape!="none" || Dynamics.Moving(selection.Document, sample!));
         if (!refresh && !animate) return true;
         gpu.Render(sample!, animate ? Math.Clamp(seconds - lastTime, 0, 1) : 0, rgba);
         lastTime = seconds;

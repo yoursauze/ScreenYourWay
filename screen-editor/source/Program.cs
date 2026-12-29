@@ -22,6 +22,9 @@ internal static class Program
         {
             if (args is ["--studio", .. var studioArgs]) return Scenes.Program.Main(studioArgs);
 #if STUDIO_CHECK
+            if (args is ["--editor-frame", var previewFolder]) return StudioCheck.EditorFrame(previewFolder);
+            if (args is ["--frames", var movie, var raw]) return StudioCheck.Frames(movie,raw);
+            if (args is ["--cinema", var path, var folder]) return StudioCheck.Cinema(path,folder);
             if (args is ["--qa", var dir]) return StudioCheck.Run(dir);
             if (args is ["--measure", var mode, var duration] && int.TryParse(duration, out int seconds))
                 return StudioCheck.Measure(mode, seconds);
@@ -62,7 +65,7 @@ internal static class Program
             if (launch is ["--scene", var scenePath, .. var remaining])
             {
                 custom = Scenes.Scene.Read(scenePath);
-                if (custom.Objects.Count == 0) throw new InvalidDataException("Пустая сцена.");
+                if (custom.Objects.Count == 0 && custom.Landscape=="none") throw new InvalidDataException("Пустая сцена.");
                 launch = remaining;
             }
             bool scenario = launch is ["--scenario"];

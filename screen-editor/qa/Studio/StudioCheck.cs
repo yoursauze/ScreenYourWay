@@ -1158,6 +1158,7 @@ internal static partial class StudioCheck
                 controller.Options.Longitude == null, "Изоляция демо от датчиков и координат");
             Check(controller.ListUsbAsync().GetAwaiter().GetResult().Count == 0, "Демо не перечисляет USB");
             Capture(controller, dir, "work");
+            CheckEditorFeed(controller,dir);
             var selection = new SceneSelection(Scenes.Scene.Read(Scenes.Program.Example), true, true, false);
             controller.SetCustom(selection);
             Check(controller.Custom is { Hardware: false, Demo: true }, "3D · изоляция тестовых сигналов");

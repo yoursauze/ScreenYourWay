@@ -21,10 +21,10 @@ internal static partial class StudioTools
             {
                 session, version = 1, revision = controller.SceneRevision,
                 shapes = Catalog.Shapes.Keys, properties = Catalog.Properties, signals = Catalog.Signals.Keys,
-                worldRanges = World.Ranges, operations = Patch.Operations,
+                worldRanges = World.Ranges, operations = Patch.Operations, landscapes = Scenery.Kinds,
                 scene = current == null ? null : new
                 {
-                    current.Version, current.Camera, current.World, current.Nodes,
+                    current.Version, current.Camera, current.World, current.Nodes, current.ShowWidgets, current.Landscape,
                     objects = current.Objects.Select(p => new { p.Id, p.Shape, p.Color, p.Body, p.Parent, p.Values, p.Links, p.Tracks, p.Clip })
                 }
             });
@@ -41,7 +41,7 @@ internal static partial class StudioTools
                 list.EnumerateArray().Any(p=>p.ValueKind!=JsonValueKind.Object || p.TryGetProperty("geometry",out _) || p.TryGetProperty("texture",out _)))
                 return Invalid("Use existing asset IDs only.");
             var next = JsonSerializer.Deserialize<Scene>(json, Scene.Json);
-            if (next == null || next.Objects.Count is 0 or > Catalog.Limit) return Invalid("Expected 1..32 objects.");
+            if (next == null || next.Objects.Count > Catalog.Limit || next.Objects.Count==0 && next.Landscape=="none") return Invalid("Expected objects or a landscape.");
             for (int i = 0; i < next.Objects.Count; i++)
             {
                 var part = next.Objects[i];

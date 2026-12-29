@@ -75,7 +75,7 @@ internal sealed partial class JungleSceneService
     }
 
     private void PreparePanel(Bitmap background, StudioLayout selected, SceneOptions options, long epoch,
-        JungleReading reading, JungleWeatherReadout? weather, StudioMusic music, StudioGame game)
+        JungleReading reading, JungleWeatherReadout? weather, StudioMusic music, StudioGame game, bool showWidgets=true)
     {
         PanelRequest target;
         lock (frameGate)
@@ -86,8 +86,8 @@ internal sealed partial class JungleSceneService
             target = request;
         }
         if (target.Server is { ReadyForFrame: false }) return;
-        var image = AdaptiveCanvas.Compose(background, target.Profile, options.Rotation, selected.Widgets,
-            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game), target.Cache, Custom != null);
+        var image = AdaptiveCanvas.Compose(background, target.Profile, options.Rotation, showWidgets ? selected.Widgets : [],
+            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game), target.Cache, Custom != null, fitScene:!showWidgets);
         FinishPanel(target, new(image, selected, epoch));
     }
 
@@ -202,7 +202,7 @@ internal static class AdaptiveCanvas
     }
 
     internal static Bitmap Compose(Bitmap background, DisplayProfile profile, int globalRotation,
-        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw, LayoutCache? cache = null, bool centered = false)
+        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw, LayoutCache? cache = null, bool centered = false, bool fitScene = false)
     {
         // Windows already supplies an oriented, bounded output size. The USB
         // installation setting must not turn a monitor upside down.
@@ -213,7 +213,8 @@ internal static class AdaptiveCanvas
         var image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
         try
         {
-            DrawBackground(image, background, layout, centered);
+            if (fitScene && widgets.Length==0) Fit(image,background,profile.IsRound);
+            else DrawBackground(image, background, layout, centered);
             foreach (var (widget, bounds) in layout.Cards)
                 draw(image, widget, bounds);
 
@@ -235,6 +236,34 @@ internal static class AdaptiveCanvas
             return image;
         }
         catch { image.Dispose(); throw; }
+    }
+
+    // Widget-free scenes retain both edges, including when a circular bezel covers the corners.
+    internal static Rectangle FitRect(Size size,bool round)
+    {
+        double scale=round ? Math.Min(size.Width,size.Height)/Math.Sqrt(5) : Math.Min(size.Width*.5,size.Height);
+        int height=Math.Max(1,(int)Math.Floor(scale));
+        return new((size.Width-2*height)/2,(size.Height-height)/2,2*height,height);
+    }
+
+    private static void Fit(Bitmap image,Bitmap background,bool round)
+    {
+        var box=FitRect(image.Size,round);
+        using var g=Graphics.FromImage(image);
+        if (box.Size!=image.Size)
+        {
+            // Carry the edge colours through the unused bands without a second sharp subject.
+            var top=background.GetPixel(background.Width/2,4);
+            var bottom=background.GetPixel(background.Width/2,background.Height-5);
+            static Color Dim(Color c) => Color.FromArgb(8+c.R/4,10+c.G/4,16+c.B/4);
+            using var ambient=new LinearGradientBrush(new Rectangle(Point.Empty,image.Size),Dim(top),Dim(bottom),LinearGradientMode.Vertical);
+            g.FillRectangle(ambient,0,0,image.Width,image.Height);
+        }
+        g.InterpolationMode=InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode=PixelOffsetMode.Half;
+        using var edges=new ImageAttributes();
+        edges.SetWrapMode(WrapMode.TileFlipXY);
+        g.DrawImage(background,box,0,0,background.Width,background.Height,GraphicsUnit.Pixel,edges);
     }
 
     private static void DrawBackground(Bitmap image, Bitmap background, UniversalLayout layout, bool centered)

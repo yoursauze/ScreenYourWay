@@ -43,9 +43,19 @@ internal sealed partial class GpuScene
                 Format=Raylib_cs.PixelFormat.UncompressedR8G8B8A8, Mipmaps=1 });
         }
         if (tex.Id==0) throw new InvalidOperationException("Не удалось загрузить текстуру.");
-        Raylib.GenTextureMipmaps(ref tex);
-        Raylib.SetTextureFilter(tex,TextureFilter.Trilinear);
-        return maps[bytes]=tex;
+        try
+        {
+            // MSAA covers triangle edges. Filter the material itself at its projected size.
+            if (width > 1 || height > 1) Raylib.GenTextureMipmaps(ref tex);
+            Raylib.SetTextureFilter(tex, tex.Mipmaps > 1 ? TextureFilter.Trilinear : TextureFilter.Bilinear);
+            maps.Add(bytes, tex);
+            return tex;
+        }
+        catch
+        {
+            Raylib.UnloadTexture(tex);
+            throw;
+        }
     }
 
     private void DrawObject(Drawable item, GpuMesh mesh, Material material)

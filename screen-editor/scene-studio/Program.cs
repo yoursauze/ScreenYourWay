@@ -7,11 +7,16 @@ namespace JungleScreen.Scenes;
 
 internal static class Program
 {
+    internal static string Startup => File.Exists(Library.Catalog[0].Path) ? Library.Catalog[0].Path : Example;
+    internal static string StartupName => Startup==Example ? "Орбита" : Library.Catalog[0].Title;
     internal static string Pulse => Path.Combine(AppContext.BaseDirectory, "Pulse.screenscene");
     internal static string Tide => Path.Combine(AppContext.BaseDirectory, "Tide.screenscene");
     internal static string Example => Path.Combine(AppContext.BaseDirectory, "Orbit.screenscene");
 
     internal static Dictionary<string, Dictionary<string, double>> Evaluate(Scene scene, string[] arguments)
+        => Evaluate(scene,arguments,out _);
+
+    private static Dictionary<string, Dictionary<string,double>> Evaluate(Scene scene,string[] arguments,out World environment)
     {
         Dictionary<string, double?> sample = new();
         foreach (var argument in arguments)
@@ -25,6 +30,7 @@ internal static class Program
         var dynamics = new Dynamics();
         dynamics.Reset(scene);
         dynamics.Step(scene.World, sample, 0);
+        environment=dynamics.Environment;
         return scene.Objects.ToDictionary(p => p.Id, p => dynamics[p.Id].Current);
     }
 
@@ -38,7 +44,7 @@ internal static class Program
                 case ["--catalog"]:
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
-                        Catalog.Version, Catalog.Limit, Catalog.Shapes, Catalog.Properties, Catalog.Signals, world = World.Ranges, operations = Patch.Operations,
+                        Catalog.Version, Catalog.Limit, Catalog.Shapes, Catalog.Properties, Catalog.Signals, world = World.Ranges, operations = Patch.Operations, landscapes = Scenery.Kinds,
                         import = new { shape = "mesh", format = "GLB", vertices = 40000, triangles = 40000 }
                     }, Scene.Json));
                     return 0;
@@ -51,6 +57,10 @@ internal static class Program
                     var part = new Part("mesh-1", "mesh", "Модель", geometry.Asset == null ? "#78AFFF" : "#FFFFFF") { Geometry = geometry };
                     new Scene(Catalog.Version, [part]).Save(output, overwrite: false);
                     return 0;
+                case ["--evaluate-world", var environmentPath, .. var parameters]:
+                    Evaluate(Scene.Read(environmentPath),parameters,out World environment);
+                    Console.WriteLine(JsonSerializer.Serialize(environment,Scene.Json));
+                    return 0;
                 case ["--evaluate", var path, .. var inputs]:
                     Console.WriteLine(JsonSerializer.Serialize(Evaluate(Scene.Read(path), inputs), Scene.Json));
                     return 0;
@@ -60,15 +70,16 @@ internal static class Program
                     return 0;
 #endif
                 case []:
-                    return new Application().Run(new StudioWindow(Scene.Read(Example)));
+                case ["--demo"]:
+                    return new Application().Run(new StudioWindow(Scene.Read(Startup),demo:args.Length!=0,sceneTitle:StartupName));
                 default:
-                    throw new ArgumentException("SceneStudio [--catalog | --import-glb model.glb out.screenscene | --validate file.screenscene | --evaluate file.screenscene [cpu.load=50 ...]]");
+                    throw new ArgumentException("SceneStudio [--demo | --evaluate-world file.screenscene [cpu.load=50 ...] | --catalog | --import-glb model.glb out.screenscene | --validate file.screenscene | --evaluate file.screenscene [cpu.load=50 ...]]");
             }
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine(ex);
-            if (args.Length == 0) MessageBox.Show(ex.Message, "SceneStudio");
+            if (args.Length == 0 || args is ["--demo"]) MessageBox.Show(ex.Message, "SceneStudio");
             return 1;
         }
     }

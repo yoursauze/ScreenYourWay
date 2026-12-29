@@ -95,11 +95,13 @@ internal record Part(string Id, string Shape, string Name, string Color)
 
 internal record Scene(int Version, List<Part> Objects)
 {
+    public bool ShowWidgets { get; set; } = true;
+    public string Landscape { get; set; } = "none";
     public PatchNode[] Nodes { get; set; } = [];
     public World World { get; init; } = new();
     public double Camera { get; set; }
     internal Scene Snapshot() => new(Version, Objects.Select(p =>
-        p with { Values = new(p.Values), Links = new(p.Links), Tracks = new(p.Tracks) }).ToList()) { Camera = Camera, World = World.Copy(), Nodes = Nodes.ToArray() };
+        p with { Values = new(p.Values), Links = new(p.Links), Tracks = new(p.Tracks) }).ToList()) { Camera = Camera, World = World.Copy(), Nodes = Nodes.ToArray(), ShowWidgets = ShowWidgets, Landscape=Landscape };
     private const int MaxBytes = 64 * 1024 * 1024;
     internal static readonly JsonSerializerOptions Json = new()
     {
@@ -133,6 +135,7 @@ internal record Scene(int Version, List<Part> Objects)
         World.Validate();
         if (!double.IsFinite(Camera) || Camera is < -180 or > 180)
             throw new InvalidDataException("Поворот камеры должен быть в пределах ±180°.");
+        if (!Scenery.Kinds.ContainsKey(Landscape)) throw new InvalidDataException("Нет такого окружения.");
         if (Version != Catalog.Version || Objects.Count > Catalog.Limit)
             throw new InvalidDataException("Нужна сцена версии 1, до 32 объектов.");
         var ids = new HashSet<string>();
