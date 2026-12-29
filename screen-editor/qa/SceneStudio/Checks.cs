@@ -16,6 +16,7 @@ internal static partial class Checks
         if (Directory.EnumerateFileSystemEntries(dir).Any())
             throw new IOException("Для проверки выберите пустой каталог результатов.");
         PhysicsTests();
+        AssetTests(dir);
         var scene = Scene.Read(Program.Example);
         var core = scene.Objects.Single(p => p.Id == "core");
         var link = core.Links["size"];
@@ -106,7 +107,8 @@ internal static partial class Checks
         var geometry = Glb.Read(model);
         window.AddModel(geometry);
         scene.Save(path);
-        Check(Scene.Read(path).Objects.Single().Geometry!.Indices.SequenceEqual(new int[]{0,1,2}) &&
+        var savedMesh = Scene.Read(path).Objects.Single().Geometry!;
+        Check(geometry.Asset == null && savedMesh.Asset == null && savedMesh.Indices.SequenceEqual(new int[]{0,1,2}) &&
             geometry.Positions.Max() == .5f && geometry.Positions.Min() == -.5f, "GLB import, normalize, reload");
         Snapshot(window, dir, "mesh", 1200, 780, 50);
         WriteModel(model, 3);

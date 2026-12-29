@@ -14,6 +14,47 @@ namespace JungleScreen;
 
 internal static partial class StudioCheck
 {
+    // A dimension check alone misses a mirrored or upside-down panel.
+    private static void CheckSceneOrientation()
+    {
+        using var source = new Bitmap(960,480);
+        Color[] corners = [Color.Red, Color.Lime, Color.Blue, Color.Yellow];
+        using (var g = Graphics.FromImage(source))
+        {
+            for (int i=0; i<4; i++)
+            {
+                using var brush = new SolidBrush(corners[i]);
+                g.FillRectangle(brush, (i%2)*480, (i/2)*240, 480, 240);
+            }
+        }
+        DisplayProfile[] panels = [InterstellarV4Device.Panel, Pm128Panel.Display, CougarDevice.Panel,
+            new("Windows", null, new(854,480), RotateFlipType.RotateNoneFlipNone, 30, 60000, 78)];
+        var cache = new AdaptiveCanvas.LayoutCache();
+        foreach (var panel in panels)
+        foreach (int angle in new[] {0,90,180,270})
+        foreach (bool visible in new[] {true,false})
+        {
+            var mounted = panel with { Choice = new DisplayChoice(new string('F',64),angle) };
+            StudioWidget[] widgets = visible ? StudioLayout.DemoWork().Widgets : [];
+            int drawn = 0;
+            using var result = AdaptiveCanvas.Compose(source, mounted, panel.Name=="Windows" ? 180 : 0,
+                widgets, (_,_,_)=>drawn++, cache, centered:true, fitScene:!visible);
+            bool correct = result.Size==panel.WireSize && drawn==widgets.Length;
+            // Undo the transport orientation first, then the user's mounting rotation.
+            result.RotateFlip((RotateFlipType)((4-(int)panel.Rotation)%4));
+            result.RotateFlip((RotateFlipType)((4-angle/90)%4));
+            var box = visible
+                ? new UniversalLayout(result.Size,panel.IsRound,widgets,true).Scene
+                : AdaptiveCanvas.FitRect(result.Size,panel.IsRound);
+            for (int i=0; i<4; i++)
+            {
+                var c = result.GetPixel(box.X+box.Width*(1+2*(i%2))/4, box.Y+box.Height*(1+2*(i/2))/4);
+                correct &= c.ToArgb()==corners[i].ToArgb();
+            }
+            Check(correct,$"3D · ориентация {panel.Name} {angle}°, виджеты {visible}");
+        }
+    }
+
     static partial void CheckMonitorRoutes();
     static partial void CheckThermalright(string dir);
     static partial void CheckUniversalLayout(string dir);
@@ -1045,6 +1086,8 @@ internal static partial class StudioCheck
         CheckLocalScene(dir);
         CheckLiveView(dir);
         CheckLiveOutput(dir);
+        JungleSceneService.CheckOutputSafety(Check);
+        CheckSceneOrientation();
         var doc = new StudioDocument();
         Check(StudioCatalog.Validate(doc) == null, "Обе стартовые раскладки допустимы");
         Check(StudioLayers.Keys.All(StudioCatalog.Keys.Contains) &&

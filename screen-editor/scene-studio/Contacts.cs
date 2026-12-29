@@ -64,22 +64,36 @@ internal static class Contacts
                 // rotation of a thin object must not slow down the entire scene.
                 dt = Math.Min(dt, Math.Max(minAngularInterval, arc / a.Spin.Length));
             }
+            double sweep = a.SweepSpeed;
             for (int j = 0; j < i; j++)
             {
                 var b = bodies[j];
                 if (b.Part.Parent != null || a.Weight + b.Weight == 0) continue;
                 var move = v - b.Motion;
-                double travel = move.LengthSquared * dt * dt;
-                double half = a.MinHalf + b.MinHalf;
-                if (travel < .25 * half * half) continue;
+                double travel = move.Length * dt, arc = (sweep + b.SweepSpeed) * dt;
+                if (travel + arc < .5 * (a.MinHalf + b.MinHalf)) continue;
                 var d = a.Position - b.Position;
                 var bounds = a.Extent + b.Extent;
-                if (Math.Abs(d.X) > bounds.X + Math.Abs(move.X) * dt ||
-                    Math.Abs(d.Y) > bounds.Y + Math.Abs(move.Y) * dt ||
-                    Math.Abs(d.Z) > bounds.Z + Math.Abs(move.Z) * dt) continue;
-                var f = Measure(a, b, d);
-                double closing = -DotProduct(f.Normal, move);
-                if (f.Depth < -Skin && closing * dt > -f.Depth) dt = -f.Depth / closing;
+                if (Math.Abs(d.X) > bounds.X + Math.Abs(move.X) * dt + arc ||
+                    Math.Abs(d.Y) > bounds.Y + Math.Abs(move.Y) * dt + arc ||
+                    Math.Abs(d.Z) > bounds.Z + Math.Abs(move.Z) * dt + arc) continue;
+
+                // Only an actual contact splits the whole scene. Conservative probes
+                // (including near misses) spend no time or segments on other bodies.
+                double t = 0, separation = d.Length + travel;
+                for (int probe = 0; probe < 32; probe++)
+                {
+                    var f = Measure(a, b, d + move * t, t);
+                    if (f.Depth >= -(t == 0 ? Skin : 1e-8))
+                    {
+                        if (t > 0) dt = t;
+                        break;
+                    }
+                    double closing = -DotProduct(f.Normal, move) + AngularBound(a, f.Normal, separation + b.Radius)
+                        + AngularBound(b, f.Normal, separation + a.Radius);
+                    if (closing * (dt - t) <= -f.Depth) break;
+                    t += -f.Depth / closing;
+                }
             }
         }
         return dt;
@@ -90,7 +104,12 @@ internal static class Contacts
         }
     }
 
-    private static Feature Measure(BodyState a, BodyState b, Vector3D d)
+    // At impact the material point must also lie in the other body's swept
+    // bounding sphere. Near a pivot the tip speed is a very loose bound.
+    private static double AngularBound(BodyState body, Vector3D normal, double reach) =>
+        body.Round ? 0 : CrossProduct(body.Spin, normal).Length * Math.Min(body.Radius, reach);
+
+    private static Feature Measure(BodyState a, BodyState b, Vector3D d, double time = 0)
     {
         if (a.Round && b.Round)
         {
@@ -98,11 +117,13 @@ internal static class Contacts
             return new(length > 1e-12 ? d / length : X, a.Radius + b.Radius - length);
         }
 
+        var axesA = a.AxesAt(time);
+        var axesB = b.AxesAt(time);
         var best = new Feature(default, double.PositiveInfinity);
         void Test(Vector3D n, int i, int j)
         {
             double dot = DotProduct(d, n);
-            double overlap = a.Project(n) + b.Project(n) - Math.Abs(dot);
+            double overlap = a.Project(n, axesA) + b.Project(n, axesB) - Math.Abs(dot);
             // Prefer a face over a nearly parallel edge pair at a resting contact.
             double bias = i >= 0 && j >= 0 && overlap >= 0 ? 1e-7 : 0;
             if (overlap + bias < best.Depth) best = new(dot < 0 ? -n : n, overlap, i, j);
@@ -111,10 +132,11 @@ internal static class Contacts
         if (a.Round || b.Round)
         {
             var box = a.Round ? b : a;
+            var axes = a.Round ? axesB : axesA;
             var closest = d;
             for (int i = 0; i < 3; i++)
             {
-                var axis = box.Axes[i];
+                var axis = axes[i];
                 double h = box.HalfAt(i);
                 closest -= axis * Math.Clamp(DotProduct(d, axis), -h, h);
                 Test(axis, i, -1);
@@ -128,13 +150,13 @@ internal static class Contacts
 
         for (int i = 0; i < 3; i++)
         {
-            Test(a.Axes[i], i, -1);
-            Test(b.Axes[i], -1, i);
+            Test(axesA[i], i, -1);
+            Test(axesB[i], -1, i);
         }
         for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
         {
-            var axis = CrossProduct(a.Axes[i], b.Axes[j]);
+            var axis = CrossProduct(axesA[i], axesB[j]);
             if (axis.LengthSquared > 1e-12) Test(axis / axis.Length, i, j);
         }
         return best;

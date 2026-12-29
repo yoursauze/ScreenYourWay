@@ -62,7 +62,7 @@ internal partial class StudioWindow
         {
             bool compact=Layout.ActualHeight<620;
             EnvironmentLabel.Visibility=compact ? Visibility.Collapsed : Visibility.Visible;
-            ReadingsPanel.MaxHeight=compact ? 36 : 71;
+            ReadingsPanel.MaxHeight=compact ? 40 : 60;
         };
         Parts.PreviewMouseLeftButtonUp+=(_,e)=>
         {
@@ -70,18 +70,17 @@ internal partial class StudioWindow
                 System.Windows.Controls.ItemsControl.ContainerFromElement(Parts,source) is System.Windows.Controls.ListBoxItem)
                 EnvironmentPanel.IsExpanded=false;
         };
-        Loaded+=(_,_)=>RefreshDisplay();
         display.Tick+=(_,_)=>ReadDisplay();
         Closed+=(_,_)=>
         {
-            display.Stop();
-            (Feed??standalone)?.Set(null);
+            StopDisplay();
             finished=true;
         };
     }
 
     private void ReadDisplay()
     {
+        if (WindowState==WindowState.Minimized) return;
         string? error=Volatile.Read(ref startupError);
         if (error!=null && standaloneThread is { IsAlive:true }) return;
         if (error==null && (Feed??standalone)!.TryRead(screen!,out error))
@@ -93,13 +92,10 @@ internal partial class StudioWindow
             {
                 nextReadout=now+120;
                 foreach (var (key,value) in controls.WorldValues)
-                {
-                    worldLabels[key].Value.Tag=value;
                     worldLabels[key].Value.Text=value.ToString("0.##");
-                }
                 if (controls.Selected==active?.Id)
                     foreach (var (key,value) in controls.PartValues)
-                        numbers[key].Text=value.ToString("0.##");
+                        ShowNumber(numbers[key],value);
             }
             OutputImage.Source=screen;
             OutputImage.Visibility=Visibility.Visible;
@@ -111,14 +107,20 @@ internal partial class StudioWindow
         MessageBox.Show(this,error,"Предпросмотр OpenGL");
     }
 
+    private void StopDisplay()
+    {
+        display.Stop();
+        (Feed??standalone)?.Set(null);
+        // On restore the last image still owns its readout until a new frame arrives.
+        if (WindowState!=WindowState.Minimized) submitted=null;
+    }
+
     private void RefreshDisplay(bool reset=false)
     {
         if (!IsLoaded || finished) return;
         if (Accurate.IsChecked!=true || WindowState==WindowState.Minimized)
         {
-            (Feed??standalone)?.Set(null);
-            submitted=null;
-            display.Stop();
+            StopDisplay();
             OutputImage.Visibility=Visibility.Collapsed;
             View.Visibility=Rain.Visibility=Visibility.Visible;
             return;

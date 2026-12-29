@@ -104,8 +104,6 @@ internal sealed class Dynamics
         states.Clear();
         bodies = Order(scene).Select(p => states[p.Id] = new(p)).ToArray();
         movingBodies = Array.Exists(bodies, b => b.Part.Body != "fixed");
-        foreach (var node in scene.Nodes)
-            if (node.Target.Split('.') is [var id,var key] && states.TryGetValue(id,out var b)) b.Driven.Add(key);
     }
 
     internal static bool Moving(Scene s, IReadOnlyDictionary<string,double?> sample) =>
@@ -151,15 +149,18 @@ internal sealed class Dynamics
         Environment.Ocean = w.Ocean;
         Environment.Snow = w.Snow;
         foreach (var (key,range) in World.Ranges)
-            Environment.Values[key] = Math.Clamp(Graph.Resolve(WorldPorts[key], w[key]), range.Min, range.Max);
+            Environment.Values[key] = Math.Clamp(Graph.Resolve(WorldPorts[key]) ?? w[key], range.Min, range.Max);
         foreach (var b in bodies)
         {
             var p = b.Part;
+            b.Driven.Clear();
             foreach (var (key, range) in Catalog.Properties)
             {
-                double value = p.Evaluate(key,sample);
-                if (p.Tracks.TryGetValue(key,out var tr)) value = tr.At(value,Time);
-                b.Current[key] = Math.Clamp(Graph.Resolve(b.Ports[key],value),range.Min,range.Max);
+                double? value = Graph.Resolve(b.Ports[key]) ?? p.Linked(key,sample);
+                if (!value.HasValue && p.Tracks.TryGetValue(key,out var tr)) value = tr.At(p.Base(key),Time);
+                // Only a live driver replaces the separate GLB materials for this frame.
+                if (value.HasValue) b.Driven.Add(key);
+                b.Current[key] = Math.Clamp(value ?? p.Base(key),range.Min,range.Max);
             }
             b.ClipTime += dt * b["speed"];
             b.Glow = b["glow"];

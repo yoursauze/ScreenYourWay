@@ -61,10 +61,12 @@ internal static class Catalog
 
 internal record Link(string Source, double Low, double High, double From, double To)
 {
-    internal double Map(double? value, double fallback) =>
+    internal double? Map(double? value) =>
         value is double v && double.IsFinite(v)
             ? From + (To - From) * Math.Clamp((v - Low) / (High - Low), 0, 1)
-            : fallback;
+            : null;
+
+    internal double Map(double? value, double fallback) => Map(value) ?? fallback;
 }
 
 internal record Part(string Id, string Shape, string Name, string Color)
@@ -86,11 +88,9 @@ internal record Part(string Id, string Shape, string Name, string Color)
             return key == "rough" ? Math.Max(.04,asset.Surfaces[0].Rough) : asset.Surfaces[0].Metal;
         return Catalog.Properties[key].Default;
     }
-    internal double Evaluate(string key, IReadOnlyDictionary<string, double?> sample)
-    {
-        double value = Base(key);
-        return Links.TryGetValue(key, out var link) ? link.Map(sample.GetValueOrDefault(link.Source), value) : value;
-    }
+    internal double? Linked(string key, IReadOnlyDictionary<string, double?> sample) =>
+        Links.TryGetValue(key, out var link) ? link.Map(sample.GetValueOrDefault(link.Source)) : null;
+    internal double Evaluate(string key, IReadOnlyDictionary<string, double?> sample) => Linked(key,sample) ?? Base(key);
 }
 
 internal record Scene(int Version, List<Part> Objects)

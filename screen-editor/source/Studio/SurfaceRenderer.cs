@@ -10,7 +10,7 @@ namespace JungleScreen;
 internal sealed partial class GpuScene
 {
     private readonly Dictionary<byte[],Texture2D> maps = new();
-    private readonly List<(Drawable Item,GpuMesh Mesh)> objects = [];
+    private readonly List<(Drawable Item,GpuMesh Mesh,Vector3 Tint)> objects = [];
     private int keyLight, fillLight, edgeLight, uv, pbr, emission, mapFlags;
 
     private unsafe void InitMaps()
@@ -58,7 +58,27 @@ internal sealed partial class GpuScene
         }
     }
 
-    private void DrawObject(Drawable item, GpuMesh mesh, Material material)
+    private void UpdateTints()
+    {
+        // Drawable retains its original part. Recompute from the material, not
+        // by scaling the original tint: a previously black channel can turn on.
+        foreach (ref var entry in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(objects))
+        {
+            var item=entry.Item;
+            string color=simulation[item.Part.Id].Part.Color;
+            if (color==item.Part.Color)
+            {
+                entry.Tint=item.Tint;
+                continue;
+            }
+            var rgb=Convert.FromHexString(color.AsSpan(1));
+            var factor=item.Surface?.Tint ?? Vector4.One;
+            entry.Tint=new Vector3(rgb[0],rgb[1],rgb[2])/255f *
+                Vector3.SquareRoot(new(factor.X,factor.Y,factor.Z));
+        }
+    }
+
+    private void DrawObject(Drawable item, GpuMesh mesh, Vector3 tint, Material material)
     {
         var state=simulation[item.Part.Id];
         var m=state.Matrix;
@@ -70,7 +90,8 @@ internal sealed partial class GpuScene
         Set(rowX, new((float)m.M11,(float)m.M21,(float)m.M31,(float)m.OffsetX));
         Set(rowY, new((float)m.M12,(float)m.M22,(float)m.M32,(float)m.OffsetY));
         Set(rowZ, new((float)m.M13,(float)m.M23,(float)m.M33,(float)m.OffsetZ));
-        Set(paint, new(item.Albedo(state), (float)state.Glow));
+        var rgb=new Vector3((float)state["red"],(float)state["green"],(float)state["blue"]);
+        Set(paint, new(tint*rgb, (float)state.Glow));
         var s=item.Surface;
         Set(uv,new((float)state["tiling"],(float)state["u"],(float)state["v"],(float)state["mix"]));
         Set(pbr,new(item.Factor(state,"metal",s?.Metal ?? 0),item.Factor(state,"rough",s?.Rough ?? .45f),s?.Tint.W ?? 1,0));

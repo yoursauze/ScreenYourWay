@@ -74,7 +74,7 @@ internal sealed class SurfaceData
     internal required Vector3[] Points;
     internal required int[] Triangles;
     internal Vector2[]? UV;
-    internal Vector3[]? Normals;
+    internal Vector3[]? Normals; // Authored in local space, like Points. Shared across views.
     internal Vector4 Tint = Vector4.One;
     internal float Metal, Rough = .45f;
     internal byte[]? ColorMap, PackedMap, NormalMap, EmissionMap;
@@ -83,16 +83,24 @@ internal sealed class SurfaceData
     internal Vector4[]? Weights, Joints;
     internal Matrix4x4 Center = Matrix4x4.Identity;
 
-    internal void Pose(Span<Vector3> output, Animation? animation, float t, Span<Matrix4x4> palette)
+    internal void Pose(Span<Vector3> output, Animation? animation, float t, Span<Vector3> normals = default)
     {
-        if (Node == null) { Points.CopyTo(output); return; }
         Matrix4x4 World(Node n) => (animation == null ? n.WorldMatrix : n.GetWorldMatrix(animation,t)) * Center;
-        if (Node.Skin is not { } skin)
+        if (Node?.Skin is not { } skin)
         {
-            var matrix = World(Node);
+            var matrix = Node == null ? Matrix4x4.Identity : World(Node);
             for (int i=0; i<Points.Length; i++) output[i] = Vector3.Transform(Points[i],matrix);
+            if (normals.IsEmpty) return;
+            if (Normals != null && Matrix4x4.Invert(matrix,out var inverse))
+            {
+                var normalMatrix = Matrix4x4.Transpose(inverse);
+                for (int i=0; i<Normals.Length; i++)
+                    normals[i] = Unit(Vector3.TransformNormal(Normals[i],normalMatrix));
+            }
+            else FaceNormals(output,normals);
             return;
         }
+        Span<Matrix4x4> palette = stackalloc Matrix4x4[skin.JointsCount];
         for (int j=0; j<skin.JointsCount; j++)
         {
             var (joint,inverse) = skin.GetJoint(j);
@@ -107,21 +115,41 @@ internal sealed class SurfaceData
                 if (w[k] > 0) v += Vector3.Transform(p,palette[(int)j[k]]) * w[k];
             output[i] = v;
         }
+        if (!normals.IsEmpty) FaceNormals(output,normals);
+    }
+
+    private static Vector3 Unit(Vector3 v)
+    {
+        float length = v.LengthSquared();
+        return length > 0 && float.IsFinite(length) ? v / MathF.Sqrt(length) : Vector3.UnitY;
+    }
+
+    private void FaceNormals(ReadOnlySpan<Vector3> points, Span<Vector3> normals)
+    {
+        normals.Clear();
+        for (int i=0; i<Triangles.Length; i+=3)
+        {
+            int a=Triangles[i], b=Triangles[i+1], c=Triangles[i+2];
+            var normal=Vector3.Cross(points[b]-points[a],points[c]-points[a]);
+            normals[a]+=normal; normals[b]+=normal; normals[c]+=normal;
+        }
+        for (int i=0; i<normals.Length; i++) normals[i]=Unit(normals[i]);
     }
 
     internal MeshGeometry Mesh()
     {
         var mesh = new MeshGeometry();
         var points = new Vector3[Points.Length];
-        Pose(points,null,0,stackalloc Matrix4x4[128]);
+        var normals = Normals == null ? Array.Empty<Vector3>() : new Vector3[Points.Length];
+        Pose(points,null,0,normals);
         for (int i=0; i<points.Length; i++)
         {
             var p = points[i];
             mesh.Positions.Add(new(p.X,p.Y,p.Z));
             if (UV != null) mesh.TextureCoordinates.Add(new(UV[i].X,UV[i].Y));
-            if (Normals != null)
+            if (normals.Length != 0)
             {
-                var n = Normals[i];
+                var n = normals[i];
                 mesh.Normals.Add(new(n.X,n.Y,n.Z));
             }
         }
@@ -196,7 +224,8 @@ internal sealed class GlbAsset(byte[] bytes)
                 Require(p.Length >= 3 && indices.Length > 0 && indices.All(x=>x>=0 && x<p.Length));
                 var surface = new SurfaceData { Points=p, Triangles=indices, Node=n,
                     UV=primitive.GetVertexAccessor("TEXCOORD_0")?.AsVector2Array().ToArray() };
-                if (surface.UV != null) Require(surface.UV.Length == p.Length);
+                if (surface.UV != null) Require(surface.UV.Length == p.Length &&
+                    surface.UV.All(uv=>float.IsFinite(uv.X) && float.IsFinite(uv.Y)));
                 if (n.Skin is { } skin)
                 {
                     Require(skin.JointsCount is > 0 and <= 128 && primitive.GetVertexAccessor("WEIGHTS_1")==null);
@@ -212,12 +241,15 @@ internal sealed class GlbAsset(byte[] bytes)
                         surface.Weights[i]=w/sum;
                     }
                 }
-                else if (asset.Clips.Length == 0 && primitive.GetVertexAccessor("NORMAL") is { } normals &&
-                    Matrix4x4.Invert(n.WorldMatrix,out var inv))
+                else
                 {
-                    var normalMatrix=Matrix4x4.Transpose(inv);
-                    surface.Normals=normals.AsVector3Array().Select(v=>Vector3.TransformNormal(v,normalMatrix)).ToArray();
-                    Require(surface.Normals.Length==p.Length);
+                    if (n.WorldMatrix.GetDeterminant() < 0)
+                        for (int i=0; i<indices.Length; i+=3) (indices[i],indices[i+1])=(indices[i+1],indices[i]);
+                    if (primitive.GetVertexAccessor("NORMAL") is { } normals)
+                    {
+                        surface.Normals=normals.AsVector3Array().ToArray();
+                        Require(surface.Normals.Length==p.Length && surface.Normals.All(v=>float.IsFinite(v.LengthSquared())));
+                    }
                 }
                 if (primitive.Material is { } mat)
                 {
@@ -247,7 +279,7 @@ internal sealed class GlbAsset(byte[] bytes)
                 }
                 int offset=vertices.Count;
                 var bind=new Vector3[p.Length];
-                surface.Pose(bind,null,0,new Matrix4x4[128]);
+                surface.Pose(bind,null,0);
                 vertices.AddRange(bind);
                 triangles.AddRange(indices.Select(i=>i+offset));
                 asset.Surfaces.Add(surface);

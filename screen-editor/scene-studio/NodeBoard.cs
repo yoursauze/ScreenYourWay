@@ -115,7 +115,7 @@ internal sealed partial class NodeWindow
         }
         var nodes=Nodes.ToDictionary(n=>n.Id);
         var columns=new Dictionary<string,int>();
-        var positions=new Dictionary<string,Point>();
+        var rowIndex=new Dictionary<string,int>();
         var rows=new Dictionary<int,int>();
         int Place(string id)
         {
@@ -123,12 +123,36 @@ internal sealed partial class NodeWindow
             int column=nodes.TryGetValue(id,out var n) ? 1+Math.Max(Place(n.A),n.B=="" ? 0 : Place(n.B)) : 0;
             int row=rows.GetValueOrDefault(column);
             rows[column]=row+1;
-            positions[id]=new(24+Column*column,20+Row*row);
+            rowIndex[id]=row;
             return columns[id]=column;
         }
         foreach (var n in Nodes) Place(n.Id);
+
+        // Long wires cross the gap above the higher card. Reuse a lane only
+        // after its last horizontal segment ends, irrespective of port colour.
+        const double spacing=9;
+        var ends=Enumerable.Range(0,rows.Values.Max()).Select(_=>new List<int>()).ToArray();
+        var lanes=new Dictionary<(string Id,bool Second),int>();
+        var bypasses=from node in Nodes
+                     from second in new[] { false,true }
+                     let source=second ? node.B : node.A
+                     where source!="" && columns[node.Id]>columns[source]+1
+                     orderby columns[source],columns[node.Id]
+                     select (node.Id,second,source);
+        foreach (var (id,second,source) in bypasses)
+        {
+            var gap=ends[Math.Min(rowIndex[source],rowIndex[id])];
+            int lane=gap.FindIndex(end=>end<=columns[source]+1);
+            if (lane<0) { lane=gap.Count; gap.Add(columns[id]); }
+            else gap[lane]=columns[id];
+            lanes[(id,second)]=lane;
+        }
+        var top=new double[ends.Length];
+        for (int i=0;i<top.Length;i++)
+            top[i]=(i==0 ? 20 : top[i-1]+Row)+Math.Max(0,ends[i].Count-1)*spacing;
+        var positions=rowIndex.ToDictionary(p=>p.Key,p=>new Point(24+Column*columns[p.Key],top[p.Value]));
         board.Width=48+Column*rows.Keys.Max()+CardWidth;
-        board.Height=40+Row*(rows.Values.Max()-1)+CardHeight;
+        board.Height=top[^1]+CardHeight+20;
         var path=selected!=null ? Upstream(selected) : [];
         foreach (var n in Nodes)
         {
@@ -139,9 +163,11 @@ internal sealed partial class NodeWindow
                 bool active=path.Contains(n.Id) || source==selected;
                 var start=positions[source]+new Vector(CardWidth,PortY);
                 var end=positions[n.Id]+new Vector(0,second ? SecondY : PortY);
+                double? bypass=lanes.TryGetValue((n.Id,second),out int lane)
+                    ? Math.Min(positions[source].Y,positions[n.Id].Y)-12-lane*spacing : null;
                 var line=new Wire { Stroke=second ? secondInk : firstInk, Opacity=active ? 1 : .53,
                     StrokeThickness=active ? 3 : 2, IsHitTestVisible=false,
-                    Data=Curve(start,end,columns[n.Id]-columns[source]>1 ? Math.Min(positions[source].Y,positions[n.Id].Y)-12 : null) };
+                    Data=Curve(start,end,bypass) };
                 AutomationProperties.SetAutomationId(line,$"Wire.{n.Id}.{(second?"B":"A")}");
                 board.Children.Add(line);
             }

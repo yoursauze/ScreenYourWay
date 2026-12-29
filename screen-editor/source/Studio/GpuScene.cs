@@ -21,35 +21,40 @@ internal sealed partial class GpuScene : IDisposable
         uniform vec3 eye;
         centroid out vec3 normal;
         out vec3 position;
+        out float above;
         uniform vec4 ocean, shoreline;
-        float surface(vec2 p) {
-            float x=p.x, z=p.y, t=ocean.z;
-            return ocean.x + ocean.y*(.32*sin(2.4*x+1.1*z-2.*t)+.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
+        float surface(vec2 p, vec3 wave) {
+            float x=p.x, z=p.y, t=wave.z;
+            return wave.x + wave.y*(.32*sin(2.4*x+1.1*z-2.*t)+.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
         }
         void main() {
             tex=vertexTexCoord;
             mat3 basis = transpose(mat3(rowX.xyz, rowY.xyz, rowZ.xyz));
             vec3 p = basis * vertexPosition + vec3(rowX.w, rowY.w, rowZ.w);
-            if (ocean.w > .5) p.y=surface(p.xz);
+            if (ocean.w > .5) p.y=surface(p.xz,ocean.xyz);
             position=p;
             vec3 right = normalize(cross(vec3(0,1,0), eye));
             vec3 up = cross(eye, right);
-            if (shoreline.w<0.) {
-                // Approximate reflection in the local wave tangent at each object's centre.
-                float h=shoreline.x+shoreline.y*(.32*sin(2.4*rowX.w+1.1*rowZ.w-2.*shoreline.z)
-                    +.17*sin(3.3*rowZ.w-rowX.w+2.5*shoreline.z)+.07*sin(6.*rowX.w+4.*rowZ.w-4.*shoreline.z));
-                p.y=2.*h-p.y;
-                p+=right*.018*sin(p.y*103.+shoreline.z*2.7+rowX.w);
+            // Reflect and clip using the same signed distance on each triangle.
+            // The real and mirrored surfaces then meet along the zero contour.
+            above=0.;
+            if (shoreline.w!=0.) {
+                above=p.y-surface(p.xz,shoreline.xyz);
+                if (shoreline.w<0.) {
+                    p.y-=2.*above;
+                    p+=right*.018*smoothstep(0.,.24,above)*sin(p.y*103.+shoreline.z*2.7+rowX.w);
+                }
             }
             gl_Position = vec4(dot(p,right)/5.2, -dot(p,up)/2.6, -dot(p,eye)/24., 1.);
             normal = transpose(inverse(basis)) * vertexNormal;
-            if (ocean.w > .5) normal=vec3(p.y-surface(p.xz+vec2(.02,0)),.02,p.y-surface(p.xz+vec2(0,.02)));
+            if (ocean.w > .5) normal=vec3(p.y-surface(p.xz+vec2(.02,0),ocean.xyz),.02,p.y-surface(p.xz+vec2(0,.02),ocean.xyz));
         }
         """;
     private const string Fragment = """
         #version 330
         centroid in vec3 normal;
         in vec3 position;
+        in float above;
         in vec2 tex;
         uniform vec4 lamp, ocean, shoreline, fillLight, edgeLight, uv, pbr, emission, mapFlags;
         uniform sampler2D baseMap, packedMap, normalMap, emissionMap;
@@ -129,12 +134,9 @@ internal sealed partial class GpuScene : IDisposable
                 rgb+=mix(vec3(.15,.16,.28),base,metal)*pow(1.-max(0.,dot(n,eye)),3.);
             }
             if (shoreline.w!=0.) {
-                float x=position.x,z=position.z,t=shoreline.z;
-                float above=position.y-shoreline.x-shoreline.y*(.32*sin(2.4*x+1.1*z-2.*t)
-                    +.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
                 if (above<0.) discard;
                 if (shoreline.w<0.) {
-                    float d=gl_FragCoord.y;
+                    float d=gl_FragCoord.y, t=shoreline.z;
                     float streak=.5+.3*sin(d*1.61+t*4.)+.2*sin(d*.72-t*1.8);
                     finalColor=vec4(rgb*vec3(.62,.73,.85),(.3+.56*streak)*exp(-above*1.7));
                     return;
@@ -153,6 +155,7 @@ internal sealed partial class GpuScene : IDisposable
     private readonly GpuMesh water;
     private readonly RenderTexture2D target;
     private readonly LandscapeRenderer? background;
+    private double windTravel;
     private SceneAntialias? antialias;
     private readonly Material original;
     private readonly Shader shader;
@@ -185,7 +188,7 @@ internal sealed partial class GpuScene : IDisposable
             SetCamera(scene.Camera);
             foreach (var part in scene.Objects)
             foreach (var item in Drawable.Split(part))
-                objects.Add((item, Upload(item.Geometry,item.Animated)));
+                objects.Add((item, Upload(item.Geometry,item.Animated), item.Tint));
         }
         catch { Dispose(); throw; }
     }
@@ -196,21 +199,25 @@ internal sealed partial class GpuScene : IDisposable
         Raylib.SetShaderValue(shader, Uniform("eye"), Vector3.Normalize(new(sin, .32f, cos)), ShaderUniformDataType.Vec3);
     }
 
-    // Only the editor calls this on the GL thread. Reuse the framebuffer, shaders and
+    // Called on the GL thread for immutable snapshots. Reuse the framebuffer, shaders and
     // vertex buffers while dragging a slider. A change to a baked attribute requires upload.
     internal bool TryEdit(Scene previous, Scene next)
     {
         if (previous.Landscape!=next.Landscape || previous.World.Ocean!=next.World.Ocean ||
             previous.Objects.Count!=next.Objects.Count) return false;
+        bool recolor=false;
         for (int i=0;i<next.Objects.Count;i++)
         {
             var a=previous.Objects[i];
             var b=next.Objects[i];
-            if (a.Id!=b.Id || a.Shape!=b.Shape || a.Color!=b.Color || a.Clip!=b.Clip ||
+            if (a.Id!=b.Id || a.Shape!=b.Shape || a.Clip!=b.Clip ||
                 !ReferenceEquals(a.Geometry,b.Geometry) || !ReferenceEquals(a.Texture,b.Texture)) return false;
+            recolor |= a.Color!=b.Color;
         }
         sourceWorld=next.World;
         simulation.Reset(next);
+        if (recolor) UpdateTints();
+        windTravel=0;
         if (previous.Camera!=next.Camera) SetCamera(next.Camera);
         return true;
     }
@@ -275,7 +282,10 @@ internal sealed partial class GpuScene : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (rgba.Length != Width * Height * 4) throw new ArgumentException(nameof(rgba));
+        double before = simulation.Time;
         simulation.Step(sourceWorld, sample, elapsed);
+        // Use advanced simulation time (including fixed ticks), once even if MSAA replays the draw.
+        if (background != null) windTravel += (simulation.Time - before) * simulation.Environment["wind"];
         Raylib.BeginTextureMode(target);
         try
         {
@@ -327,11 +337,11 @@ internal sealed partial class GpuScene : IDisposable
             var plane=new Vector4((float)world["water"],(float)world["waves"],
                 (float)(simulation.Time*(1+Math.Abs(world["wind"])*.35)), -1);
             Set(shoreline,plane);
-            foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
+            foreach (var (item,mesh,tint) in objects) DrawObject(item,mesh,tint,material);
             plane.W=1;
             Set(shoreline,plane);
         }
-        foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
+        foreach (var (item,mesh,tint) in objects) DrawObject(item,mesh,tint,material);
         Rlgl.DisableDepthTest();
         for (int i = 0; background==null && i < 420 * world["fall"]; i++)
         {
@@ -350,7 +360,7 @@ internal sealed partial class GpuScene : IDisposable
         Raylib.ClearBackground(new Color(16, 17, 20, 255));
         if (background!=null)
         {
-            background.Draw(world,seconds,Width,Height);
+            background.Draw(world,seconds,windTravel,Width,Height);
             return;
         }
         Raylib.DrawCircleGradient(new Vector2(Width / 2f, Height / 2f), 560,

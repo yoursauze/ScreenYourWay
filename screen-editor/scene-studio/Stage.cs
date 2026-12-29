@@ -7,7 +7,11 @@ namespace JungleScreen.Scenes;
 
 internal sealed class Stage : Viewport3D
 {
-    private readonly List<(Drawable Item, GeometryModel3D Model)> models = [];
+    private sealed record Entry(Drawable Item, GeometryModel3D Model)
+    {
+        internal ClipCursor Playback;
+    }
+    private readonly List<Entry> models = [];
     private readonly PointLight fill = new(), rim = new();
     private readonly Dynamics dynamics = new();
     private readonly PointLight key = new();
@@ -40,7 +44,7 @@ internal sealed class Stage : Viewport3D
     internal string? Pick(Point point)
     {
         if (VisualTreeHelper.HitTest(this, point) is not RayMeshGeometry3DHitTestResult hit) return null;
-        return models.FirstOrDefault(x => x.Model == hit.ModelHit).Item?.Part.Id;
+        return models.FirstOrDefault(x => x.Model == hit.ModelHit)?.Item.Part.Id;
     }
 
     internal void Build(Scene scene, bool reset = false)
@@ -81,7 +85,7 @@ internal sealed class Stage : Viewport3D
             }
             var model = new GeometryModel3D(item.Geometry, material);
             if (p.Geometry != null) model.BackMaterial = material;
-            models.Add((item,model));
+            models.Add(new(item,model));
             world.Children.Add(model);
         }
     }
@@ -113,14 +117,22 @@ internal sealed class Stage : Viewport3D
             }
             water.Positions = points;
         }
-        foreach (var (item,model) in models)
+        foreach (var entry in models)
         {
+            var (item,model) = entry;
             var state = dynamics[item.Part.Id];
-            if (item.Advance(state.ClipTime))
+            Span<System.Numerics.Vector3> normals = item.Surface?.Normals == null ? default : item.Normals;
+            if (entry.Playback.Advance(item,state.ClipTime,normals))
             {
                 var collection = new Point3DCollection(item.Points.Length);
                 foreach (var pt in item.Points) collection.Add(new(pt.X,pt.Y,pt.Z));
                 item.Geometry.Positions = collection;
+                if (!normals.IsEmpty)
+                {
+                    var directions = new Vector3DCollection(normals.Length);
+                    foreach (var n in normals) directions.Add(new(n.X,n.Y,n.Z));
+                    item.Geometry.Normals = directions;
+                }
             }
             if (model.Transform.Value != state.Matrix) model.Transform = new MatrixTransform3D(state.Matrix);
             var material = (MaterialGroup)model.Material;

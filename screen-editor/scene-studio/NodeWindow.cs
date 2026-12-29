@@ -26,7 +26,9 @@ internal sealed partial class NodeWindow : Window
     private readonly Slider zoom = new() { Minimum=.4, Maximum=1.5, Value=.85, TickFrequency=.05, Width=100 };
     private readonly TextBlock percent = new() { Width=56, TextAlignment=TextAlignment.Center };
 
-    internal NodeWindow(Scene original)
+    internal NodeWindow(Scene original) : this(original,null) { }
+
+    internal NodeWindow(Scene original,PatchNode? initial)
     {
         scene = original.Snapshot();
         patch = new Patch(scene);
@@ -108,7 +110,12 @@ internal sealed partial class NodeWindow : Window
         board.MouseLeftButtonDown+=(_,e)=> { if (e.OriginalSource==board) CancelLink(); };
         PreviewKeyDown+=KeyPressed;
         Deactivated+=(_,_)=>CancelLink();
-        Select(Nodes.FirstOrDefault(n=>n.Target!="") ?? Nodes.FirstOrDefault());
+        Select(initial ?? Nodes.FirstOrDefault(n=>n.Target!="") ?? Nodes.FirstOrDefault());
+        Loaded+=(_,_)=>
+        {
+            if (selected!=null) cards[selected].Focus();
+            else op.Focus();
+        };
     }
 
     private Brush Paint(string resource) => (Brush)FindResource(resource);
@@ -142,10 +149,10 @@ internal sealed partial class NodeWindow : Window
         RevealSelection();
     }
 
-    private void Status(string text,bool error=false)
+    private void Status(string text,bool error=false,bool announceAgain=false)
     {
         message.Foreground=error ? Brushes.LightSalmon : Paint("Secondary");
-        if (message.Text==text) return;
+        if (message.Text==text && !announceAgain) return;
         message.Text=text;
         if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged) &&
             UIElementAutomationPeer.CreatePeerForElement(message) is { } peer)
@@ -162,14 +169,28 @@ internal sealed partial class NodeWindow : Window
         if (!editing) DialogResult=true;
     }
 
+    private bool ListOpen => op.IsDropDownOpen || a.IsDropDownOpen || b.IsDropDownOpen ||
+        destination.IsDropDownOpen || property.IsDropDownOpen;
+
+    private bool HandleEscape(bool repeat)
+    {
+        // A held key must never reach the dialog's IsCancel button after a discard.
+        if (repeat) return true;
+        if (ListOpen) return false;
+        if (link!=null) CancelLink();
+        else if (editing) Discard();
+        else return false;
+        return true;
+    }
+
     private void KeyPressed(object sender,KeyEventArgs e)
     {
-        if (op.IsDropDownOpen || a.IsDropDownOpen || b.IsDropDownOpen || destination.IsDropDownOpen || property.IsDropDownOpen) return;
-        if (e.Key==Key.Escape && (link!=null || editing))
+        if (e.Key==Key.Escape)
         {
-            if (link!=null) CancelLink(); else Discard();
-            e.Handled=true;
+            e.Handled=HandleEscape(e.IsRepeat);
+            return;
         }
+        if (ListOpen) return;
         if (Keyboard.Modifiers!=ModifierKeys.Control || e.Key is not (Key.Z or Key.Y)) return;
         if (Keyboard.FocusedElement is TextBox box && (e.Key==Key.Z ? box.CanUndo : box.CanRedo)) return;
         History(e.Key==Key.Y);

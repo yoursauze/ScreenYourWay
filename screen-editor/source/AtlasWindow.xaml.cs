@@ -44,6 +44,7 @@ internal partial class AtlasWindow : Window
         SetupScenario();
         SetupTriggers();
         SetupWidgets();
+        RefreshBackground();
         RefreshStory();
         hoverTimer.Tick += (_, _) =>
         {
@@ -167,18 +168,14 @@ internal partial class AtlasWindow : Window
     private void Tick()
     {
         if (closed) return;
+        long now = Environment.TickCount64;
+        if (now >= nextStatus || shownWidgets != controller.SceneState.ShowWidgets) RefreshBackground();
         if (!paused && (WindowState != WindowState.Minimized || fullscreen != null) &&
             PresentPreview()) Loading.Visibility = Visibility.Collapsed;
         monitor?.Tick();
         if (live != null) TickLive(live);
-        long now = Environment.TickCount64;
         if (now < nextStatus) return;
         nextStatus = now + 250;
-        bool hiddenWidgets=controller.Custom?.Document.ShowWidgets==false;
-        Handles.Visibility=hiddenWidgets ? Visibility.Hidden : Visibility.Visible;
-        Scene3D.ToolTip=hiddenWidgets ? "Виджеты скрыты в «Свет, вода и погода». Откройте 3D, чтобы включить их." :
-            "Собрать 3D-сцену или вернуть водоблок";
-        Scene3D.Content = controller.AssistantDraft != null ? "3D • ИИ" : controller.Custom == null ? "3D" : "3D ✓";
         if (controller.SceneFailure != null)
         {
             monitor?.Close();
@@ -194,10 +191,31 @@ internal partial class AtlasWindow : Window
         UpdateCaption();
     }
 
+    private void RefreshBackground()
+    {
+        var state = controller.SceneState;
+        if (shownWidgets != state.ShowWidgets)
+        {
+            // The editor and full-screen view can keep the last bitmap indefinitely on pause.
+            if (!state.ShowWidgets && knownFrame != 0)
+            {
+                int width = previewBuffer.PixelWidth, height = previewBuffer.PixelHeight;
+                previewBuffer.WritePixels(new Int32Rect(0, 0, width, height), new int[width * height], width * 4, 0);
+                knownFrame = 0;
+            }
+            RefreshDocument();
+        }
+        Scene3D.ToolTip = state.ShowWidgets ? "Собрать 3D-сцену или вернуть водоблок" :
+            "Виджеты скрыты. Выберите водоблок с виджетами или включите «Виджеты поверх сцены» в студии 3D.";
+        Scene3D.Content = state.Draft != null ? "3D • ИИ" : state.Selection == null ? "3D" : "3D ✓";
+    }
+
     private void UpdateCaption()
     {
+        var state = controller.SceneState;
         string message = Environment.TickCount64 < feedbackUntil ? feedback :
-            controller.CustomFailed ? "Не удалось показать 3D-сцену. Восстановлен водоблок." :
+            state.Failed && !state.ShowWidgets ? "Сбой 3D. Виджеты скрыты. Смените фон через «3D»." :
+            state.Failed ? "Не удалось показать 3D-сцену. Восстановлен водоблок." :
             activeHover != null ? "Примерка · " + ByKey(activeHover).Name :
             paused ? "Просмотр приостановлен" :
             controller.SaveError != null ? "Не удалось сохранить настройки" :

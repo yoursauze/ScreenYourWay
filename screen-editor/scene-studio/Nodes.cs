@@ -29,7 +29,7 @@ internal sealed class Patch
         n.A == "time" || n.B == "time" || n.Op == "smooth" || n.Target == "world.fall" ||
         n.Target == "world.waves" || n.Target.EndsWith(".spin", StringComparison.Ordinal));
     internal double? Read(string key) => ports.GetValueOrDefault(key);
-    internal double Resolve(string key, double fallback) => outputs.TryGetValue(key,out var id) ? Read(id) ?? fallback : fallback;
+    internal double? Resolve(string key) => outputs.TryGetValue(key,out var id) ? Read(id) : null;
 
     internal Patch(Scene s)
     {
@@ -66,13 +66,14 @@ internal sealed class Patch
     internal void Update(IReadOnlyDictionary<string,double?> sample, double time, double dt, bool playing = false)
     {
         if (sorted.Count == 0) return;
-        foreach (var signal in Catalog.Signals.Keys) ports[signal] = sample.GetValueOrDefault(signal);
-        ports["time"] = time;
+        foreach (var signal in Catalog.Signals.Keys)
+            ports[signal] = sample.GetValueOrDefault(signal) is double v && double.IsFinite(v) ? v : null;
+        ports["time"] = double.IsFinite(time) ? time : null;
         ports["one"] = 1;
         foreach (var n in sorted)
         {
             double? result = null;
-            if (Read(n.A) is double a && double.IsFinite(a))
+            if (Read(n.A) is double a)
             {
                 double? b = Read(n.B);
                 result = n.Op switch
@@ -89,9 +90,13 @@ internal sealed class Patch
                     _ => null
                 };
             }
-            if (result is double r && double.IsFinite(r))
-                ports[n.Id] = memory[n.Id] = Math.Clamp(r,-1e9,1e9);
-            else { ports[n.Id] = null; memory.Remove(n.Id); }
+            // A port can feed both a constrained property and further arithmetic.
+            ports[n.Id] = result is double r && double.IsFinite(r) ? r : null;
+            if (n.Op == "smooth")
+            {
+                if (ports[n.Id] is double value) memory[n.Id] = value;
+                else memory.Remove(n.Id);
+            }
         }
     }
 }

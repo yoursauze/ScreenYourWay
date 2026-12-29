@@ -14,8 +14,7 @@ internal sealed class Drawable
     internal readonly bool Animated;
     internal readonly byte[]? Texture;
     internal readonly Vector3 Tint;
-    private readonly int[] indices;
-    private float lastTime = float.NaN;
+    private ClipCursor playback;
 
     internal static IEnumerable<Drawable> Split(Part p)
     {
@@ -48,28 +47,9 @@ internal sealed class Drawable
         }
         Points = Animated ? new Vector3[Geometry.Positions.Count] : [];
         Normals = Animated ? new Vector3[Points.Length] : [];
-        indices = surface?.Triangles ?? [];
     }
 
-    internal bool Advance(double time)
-    {
-        if (!Animated) return false;
-        var clip = Part.Geometry!.Asset!.Clips[Part.Clip];
-        float t = clip.Duration > 0 ? (float)(time % clip.Duration) : 0;
-        if (lastTime == t) return false;
-        lastTime = t;
-        Surface!.Pose(Points,clip,t,stackalloc Matrix4x4[128]);
-        Array.Clear(Normals);
-        for (int i=0;i<indices.Length;i+=3)
-        {
-            int a=indices[i], b=indices[i+1], c=indices[i+2];
-            var normal=Vector3.Cross(Points[b]-Points[a],Points[c]-Points[a]);
-            Normals[a]+=normal; Normals[b]+=normal; Normals[c]+=normal;
-        }
-        for (int i=0;i<Normals.Length;i++)
-            Normals[i] = Normals[i].LengthSquared()>1e-16f ? Vector3.Normalize(Normals[i]) : Vector3.UnitY;
-        return true;
-    }
+    internal bool Advance(double time) => playback.Advance(this,time,Normals);
 
     internal Vector3 Albedo(BodyState b) => Tint * new Vector3((float)b["red"],(float)b["green"],(float)b["blue"]);
     internal Color ColorOf(BodyState b)
@@ -79,6 +59,22 @@ internal sealed class Drawable
     }
 
     internal float Factor(BodyState b, string key, float fallback) =>
-        b.Part.Values.ContainsKey(key) || b.Part.Links.ContainsKey(key) || b.Part.Tracks.ContainsKey(key) ||
-        b.Driven.Contains(key) ? (float)b[key] : fallback;
+        b.Part.Values.ContainsKey(key) || b.Driven.Contains(key) ? (float)b[key] : fallback;
+}
+
+// Each renderer samples independently. WPF can leave generated normals to MeshGeometry3D.
+internal struct ClipCursor
+{
+    private float? lastTime;
+
+    internal bool Advance(Drawable item, double time, Span<Vector3> normals)
+    {
+        if (!item.Animated) return false;
+        var clip = item.Part.Geometry!.Asset!.Clips[item.Part.Clip];
+        float t = clip.Duration > 0 ? (float)(time % clip.Duration) : 0;
+        if (lastTime == t) return false;
+        item.Surface!.Pose(item.Points,clip,t,normals);
+        lastTime = t;
+        return true;
+    }
 }

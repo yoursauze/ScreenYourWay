@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using DockPosition = System.Windows.Controls.Dock;
 
@@ -186,34 +187,46 @@ internal sealed partial class NodeWindow
         PreviewFields(WindowsSignals.Simulate(test.Value));
     }
 
-    private PatchNode ReadFields()
+    private InvalidDataException FieldError(Control field,string reason,bool focus)
+    {
+        if (focus)
+        {
+            FocusManager.SetFocusedElement(this,field);
+            field.Focus();
+            field.BringIntoView();
+        }
+        return new InvalidDataException(reason);
+    }
+
+    private PatchNode ReadFields(bool focusError=false)
     {
         double Parse(TextBox field,double fallback)
         {
             if (!field.IsEnabled) return fallback;
             if (double.TryParse(field.Text.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out double value)
                 && double.IsFinite(value) && Math.Abs(value)<=1e6) return value;
-            throw new InvalidDataException($"«{labels[field].Text}» — введите число от −1 000 000 до 1 000 000.");
+            throw FieldError(field,$"«{labels[field].Text}» — введите число от −1 000 000 до 1 000 000.",focusError);
         }
-        static string Pick(ComboBox field) => field.SelectedValue as string ??
-            throw new InvalidDataException("Выберите значение в поле «"+AutomationProperties.GetName(field)+"».");
+        string Pick(ComboBox field) => field.SelectedValue as string ??
+            throw FieldError(field,"Выберите значение в поле «"+AutomationProperties.GetName(field)+"».",focusError);
         var old=Nodes.FirstOrDefault(n=>n.Id==selected);
         string id=selected ?? Enumerable.Range(1,65).Select(i=>"n"+i).First(k=>Nodes.All(n=>n.Id!=k));
         var key=Pick(op);
         double lo=Parse(low,old?.Low ?? 0), hi=Parse(high,old?.High ?? 1);
-        if (key=="map" && lo>=hi) throw new InvalidDataException("Минимум должен быть меньше максимума.");
+        if (key=="map" && lo>=hi) throw FieldError(low,"Минимум должен быть меньше максимума.",focusError);
         if (key is "smooth" or "wave" && lo<.01)
-            throw new InvalidDataException(labels[low].Text+" — укажите не меньше 0,01 с.");
+            throw FieldError(low,labels[low].Text+" — укажите не меньше 0,01 с.",focusError);
         var holder=Pick(destination);
         return new(id,key,Pick(a),b.IsEnabled ? Pick(b) : "",lo,hi,holder=="" ? "" : holder+"."+Pick(property));
     }
 
-    private (PatchNode[] Nodes, Patch Patch) Trial(PatchNode entry)
+    private (PatchNode[] Nodes, Patch Patch) Trial(PatchNode entry,bool focusError=false)
     {
         if (entry.Target!="" && Nodes.FirstOrDefault(n=>n.Id!=entry.Id && n.Target==entry.Target) is { } owner)
-            throw new InvalidDataException($"Этот выход занят узлом «{owner.Id}». Выберите другое свойство.");
-        if (Upstream(entry.A).Contains(entry.Id) || entry.B!="" && Upstream(entry.B).Contains(entry.Id))
-            throw new InvalidDataException($"Цикл связи. Выберите для «{entry.Id}» вход, который от него не зависит.");
+            throw FieldError(property,$"Этот выход занят узлом «{owner.Id}». Выберите другое свойство.",focusError);
+        bool cycleA=Upstream(entry.A).Contains(entry.Id);
+        if (cycleA || entry.B!="" && Upstream(entry.B).Contains(entry.Id))
+            throw FieldError(cycleA ? a : b,$"Цикл связи. Выберите для «{entry.Id}» вход, который от него не зависит.",focusError);
         PatchNode[] next=Nodes.Any(n=>n.Id==entry.Id)
             ? Nodes.Select(n=>n.Id==entry.Id ? entry : n).ToArray() : [.. Nodes,entry];
         return (next,new Patch(scene with { Nodes=next }));
@@ -255,10 +268,10 @@ internal sealed partial class NodeWindow
                 Store(next,new Patch(scene with { Nodes=next }),next.FirstOrDefault()?.Id,"Узел удалён. Вернуть — Ctrl+Z.");
                 return;
             }
-            var entry=ReadFields();
-            var (nodes,validated)=Trial(entry);
+            var entry=ReadFields(focusError:true);
+            var (nodes,validated)=Trial(entry,focusError:true);
             Store(nodes,validated,entry.Id,$"Узел «{entry.Id}» записан в схему. Отменить — Ctrl+Z.");
         }
-        catch (InvalidDataException ex) { Status(ex.Message,true); }
+        catch (InvalidDataException ex) { Status(ex.Message,true,announceAgain:true); }
     }
 }

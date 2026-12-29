@@ -120,32 +120,37 @@ internal sealed class PhysicsSolver
             if (b != null && b.Weight != 0) b.Impulse(rb, -impulse);
         }
 
-        // A heavy load on a light support converges slowly from zero. Seed the normal
-        // impulses at both interfaces together, then let Solve adjust or remove them.
+        // Level zero is airborne, one is the floor or a fixed support.
         private readonly BodyState? Upper => n.Y == 1 ? a : n.Y == -1 ? b : null;
         private readonly BodyState? Lower => n.Y > 0 ? b : a;
+        private readonly int BaseLevel => Lower is { Weight: > 0 } below ? below.Support.Level : 1;
 
         internal static void SeedStacks(Span<Contact> patch, double fallSpeed)
         {
-            foreach (ref var c in patch)
-                if (c.Upper is { Weight: > 0 } top)
+            // Grow grounded layers independently of the order of bodies in the scene.
+            int level = 1;
+            for (;; level++)
+            {
+                bool found = false;
+                foreach (ref var c in patch)
                 {
-                    if (c.Lower is { Weight: > 0 }) top.Support.Mobile++;
-                    else top.Support.Ground++;
+                    if (c.Upper is not { Weight: > 0 } top || c.BaseLevel != level ||
+                        top.Support.Level != 0 && top.Support.Level != level + 1) continue;
+                    top.Support.Level = level + 1;
+                    top.Support.Count++;
+                    found = true;
                 }
-            // Weight is inverse mass. Share the heavier body's load across its contacts.
-            foreach (ref var c in patch)
-                if (c.Upper is { Weight: > 0 } top && c.Lower is { Support.Ground: > 0 } below &&
-                    top.Weight < below.Weight)
-                {
-                    c.normal = fallSpeed / (top.Weight * top.Support.Mobile);
-                    below.Support.Load += c.normal;
-                }
+                if (!found) break;
+            }
+            // Pass each body's own and inherited impulse down once. Solve may
+            // still redistribute or remove the seed at any unilateral contact.
+            for (; level > 1; level--)
             foreach (ref var c in patch)
             {
-                if (c.Upper is { Support.Load: > 0 } top && c.Lower is not { Weight: > 0 })
-                    c.normal = (fallSpeed / top.Weight + top.Support.Load) / top.Support.Ground;
-                if (c.normal > 0) c.Apply(c.n * c.normal);
+                if (c.Upper is not { } top || top.Support.Level != level || c.BaseLevel != level - 1) continue;
+                c.normal = (fallSpeed / top.Weight + top.Support.Load) / top.Support.Count;
+                if (c.Lower is { Weight: > 0 } below) below.Support.Load += c.normal;
+                c.Apply(c.n * c.normal);
             }
         }
 
@@ -206,13 +211,13 @@ internal sealed class PhysicsSolver
     // its own waterline, vertical impulse and moment about the centre of mass.
     private struct Column(Vector3D arm, double half, double area, double level)
     {
-        internal readonly Vector3D Arm = arm;
+        internal Vector3D Arm = arm;
         internal readonly double Half = half, Area = area;
         internal double Lift, Drag, Impulse, Mass;
         internal readonly double Wet(double y) => Math.Clamp(level - y + Half, 0, 2 * Half);
     }
 
-    private static int Columns(BodyState b, World world, double time, Span<Column> columns)
+    private static int Columns(BodyState b, World world, double time, Span<Column> columns, out Vector3D slope)
     {
         int i = 0;
         for (int j = 1; j < 3; j++)
@@ -221,6 +226,10 @@ internal sealed class PhysicsSolver
         var x = b.Round ? new Vector3D(b.Radius, 0, 0) : b.Axes[u] * b.HalfAt(u);
         var z = b.Round ? new Vector3D(0, 0, b.Radius) : b.Axes[v] * b.HalfAt(v);
         double height = b.HalfAt(i) * Math.Abs(b.Axes[i].Y);
+        slope = b.Round ? new(0, 1, 0) : b.Axes[i] / b.Axes[i].Y;
+        // On [-1,1] the four equal-weight box samples must integrate x² exactly
+        // for the first moment of a sloping waterline: mean(1,9) / 15 = 1/3.
+        double spacing = b.Round ? .25 : 1 / Math.Sqrt(15);
         double volume = b.Round ? 4 * Math.PI / 3 * Math.Pow(b.Radius, 3) : 8 * b.Half.X * b.Half.Y * b.Half.Z;
         // The circular grid has four central and eight outer chords.
         double area = volume / (b.Round ? 2 * b.Radius * (4 * Math.Sqrt(.875) + 8 * Math.Sqrt(.375)) : 32 * height);
@@ -230,7 +239,7 @@ internal sealed class PhysicsSolver
         {
             double radius2 = (a * a + c * c) / 16d;
             if (b.Round && radius2 > 1) continue;
-            var arm = (a * x + c * z) * .25;
+            var arm = (a * x + c * z) * spacing;
             double half = b.Round ? b.Radius * Math.Sqrt(1 - radius2) : height;
             double water = world.Surface(b.Position.X + arm.X, b.Position.Z + arm.Z, time);
             columns[count++] = new(arm, half, area, water - arm.Y);
@@ -241,7 +250,7 @@ internal sealed class PhysicsSolver
     internal static void PlaceInWater(BodyState b, World world, double time)
     {
         Span<Column> columns = stackalloc Column[16];
-        columns = columns[..Columns(b, world, time, columns)];
+        columns = columns[..Columns(b, world, time, columns, out _)];
         double surface = world.Surface(b.Position.X, b.Position.Z, time);
         double low = surface - b.Extent.Y - 1.2, high = surface + b.Extent.Y + 1.2;
         double capacity = 0;
@@ -264,12 +273,14 @@ internal sealed class PhysicsSolver
     private static void Water(BodyState b, World world, double time, double h)
     {
         Span<Column> columns = stackalloc Column[16];
-        columns = columns[..Columns(b, world, time, columns)];
+        columns = columns[..Columns(b, world, time, columns, out var slope)];
         double immersed = 0, gravity = world["gravity"];
         foreach (ref var c in columns)
         {
             double wet = c.Wet(b.Position.Y);
             if (wet <= 0) continue;
+            // The centre of the submerged segment moves along the tilted column.
+            c.Arm += slope * (.5 * wet - c.Half);
             double k = Density * c.Area * gravity;
             immersed += wet / (2 * c.Half * columns.Length);
             c.Lift = h * k * wet;

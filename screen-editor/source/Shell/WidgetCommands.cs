@@ -24,7 +24,8 @@ internal partial class AtlasWindow
     private readonly List<HistoryEntry> history = new(), redoHistory = new();
     private WidgetContext? historyContext;
     private bool historyStep;
-    private StudioWidget[] VisibleWidgets => controller.Layout.Widgets;
+    private bool shownWidgets;
+    private StudioWidget[] VisibleWidgets => controller.SceneState.ShowWidgets ? controller.Layout.Widgets : [];
     private StudioWidget? Selection => shown.Widgets.FirstOrDefault(w => w.Id == selectedId && VisibleWidgets.Contains(w));
     private Button previousLayer = null!, nextLayer = null!;
     private string feedback = "";
@@ -49,7 +50,7 @@ internal partial class AtlasWindow
     {
         if (controller.IsDemo) DisableForDemo(Sensors, "Датчики");
         foreach (string kind in StudioCatalog.Kinds) WidgetCards.Children.Add(MakeCard(kind));
-        if (controller.IsDemo) selectedId = controller.Layout.Widgets.FirstOrDefault(w => w.Kind == "music")?.Id;
+        if (controller.IsDemo) selectedId = VisibleWidgets.FirstOrDefault(w => w.Kind == "music")?.Id;
         Button Tool(string name, string geometry, Action command)
         {
             var icon = new PathShape { Data = Geometry.Parse(geometry), Stroke = Ink,
@@ -90,7 +91,8 @@ internal partial class AtlasWindow
     private void RefreshDocument()
     {
         var current = Current;
-        if (gesture != null && (gesture.Source != current ||
+        shownWidgets = controller.SceneState.ShowWidgets;
+        if (gesture != null && (!shownWidgets || gesture.Source != current ||
             (gesture.Action != Handle.Insert && !VisibleWidgets.Contains(gesture.Widget))))
         {
             CancelGesture();
@@ -106,8 +108,8 @@ internal partial class AtlasWindow
             history.Clear();
             redoHistory.Clear();
         }
-        Undo.IsEnabled = !paused && history.Count > 0;
-        Redo.IsEnabled = !paused && redoHistory.Count > 0;
+        Undo.IsEnabled = CanStepHistory(history);
+        Redo.IsEnabled = CanStepHistory(redoHistory);
         if (Selection == null) selectedId = null;
         bool forced = controller.ActiveActions.Any(t => t.Action == "mode");
         foreach (var b in new[] { WorkMode, GameMode, AutoMode })
@@ -118,8 +120,9 @@ internal partial class AtlasWindow
             AutomationProperties.SetItemStatus(AutoMode, "Выбрано · " + name);
         }
         AutoMode.ToolTip = current.Document.Mode == "auto" ? "Сейчас · " + name : "Менять раскладку при запуске игры";
-        WidgetCards.IsEnabled = !paused && shown.Widgets.Length < 16;
-        Handles.IsEnabled = !paused;
+        WidgetCards.IsEnabled = !paused && shownWidgets && shown.Widgets.Length < 16;
+        Handles.IsEnabled = !paused && shownWidgets;
+        Handles.Visibility = shownWidgets ? Visibility.Visible : Visibility.Hidden;
         RefreshShelfHint();
         UpdateSelection();
         if (ScenarioOpen && scenarioContext != shown) ReadScenario();
@@ -135,7 +138,7 @@ internal partial class AtlasWindow
             return;
         }
         bool narrow = LibraryTitle.ActualWidth < 655;
-        ShelfHint.Text = paused ? "Пауза" : shown.Widgets.Length >= 16
+        ShelfHint.Text = !shownWidgets ? "Виджеты скрыты · 3D" : paused ? "Пауза" : shown.Widgets.Length >= 16
             ? (narrow ? "Лимит 16" : "Лимит 16 виджетов. Удалите один.")
             : narrow ? "" : "Нажмите или перетащите на экран";
     }
@@ -151,8 +154,9 @@ internal partial class AtlasWindow
     {
         StudioWidget? item = Selection;
         bool edit = item != null && !paused;
-        WidgetList.IsEnabled = !paused && VisibleWidgets.Length > 0;
-        SelectionName.Text = $"На экране · {VisibleWidgets.Length}";
+        int count = VisibleWidgets.Length;
+        WidgetList.IsEnabled = !paused && count > 0;
+        SelectionName.Text = $"На экране · {count}";
         AutomationProperties.SetName(WidgetList, SelectionName.Text + " · Выбрать виджет");
         ToolDivider.Visibility = WidgetTools.Visibility = edit ? Visibility.Visible : Visibility.Collapsed;
         WidgetHint.Text = "960 × 480";
@@ -170,7 +174,8 @@ internal partial class AtlasWindow
     }
 
     private bool Commit(WidgetContext source, StudioWidget[] widgets, string? id, bool mergeDrag = false)
-        => CommitLayout(source, source.Layout with { Widgets = widgets }, id, mergeDrag);
+        => !paused && controller.SceneState.ShowWidgets &&
+            CommitLayout(source, source.Layout with { Widgets = widgets }, id, mergeDrag);
 
     private bool CommitLayout(WidgetContext source, StudioLayout layout, string? id, bool mergeDrag = false)
     {
@@ -206,7 +211,7 @@ internal partial class AtlasWindow
 
     private void AddWidget(string kind)
     {
-        if (!WidgetCards.IsEnabled) return;
+        if (!WidgetCards.IsEnabled || !controller.SceneState.ShowWidgets) return;
         PlaceWidget(shown, StudioCatalog.Create(kind, shown.Layout));
     }
 
@@ -243,12 +248,16 @@ internal partial class AtlasWindow
     private void UndoClick(object sender, RoutedEventArgs e) => StepHistory(false);
     private void RedoClick(object sender, RoutedEventArgs e) => StepHistory(true);
 
+    // Scenario edits share this history but do not change the widget array.
+    private bool CanStepHistory(List<HistoryEntry> from) => !paused && from.Count > 0 &&
+        (controller.SceneState.ShowWidgets || ReferenceEquals(from[^1].Layout.Widgets, shown.Widgets));
+
     private void StepHistory(bool redo)
     {
-        if (paused || gesture != null || historyContext != Current) return;
+        if (gesture != null || historyContext != Current) return;
         var from = redo ? redoHistory : history;
         var to = redo ? history : redoHistory;
-        if (from.Count == 0) return;
+        if (!CanStepHistory(from)) return;
         var saved = from[^1];
         from.RemoveAt(from.Count - 1);
         to.Add(new(shown.Layout, selectedId));
@@ -272,7 +281,8 @@ internal partial class AtlasWindow
 
     private bool HandleWidgetKey(Key key, ModifierKeys modifiers)
     {
-        if (paused || gesture != null || (modifiers & (ModifierKeys.Alt | ModifierKeys.Windows)) != 0) return false;
+        if (paused || !controller.SceneState.ShowWidgets || gesture != null ||
+            (modifiers & (ModifierKeys.Alt | ModifierKeys.Windows)) != 0) return false;
         if (key is Key.Z or Key.Y && modifiers == ModifierKeys.Control)
         {
             StepHistory(key == Key.Y);
@@ -280,7 +290,7 @@ internal partial class AtlasWindow
         }
         if (Selection is not { } item)
         {
-            if (key is not (Key.Enter or Key.Space) || shown.Widgets.Length == 0) return false;
+            if (key is not (Key.Enter or Key.Space) || VisibleWidgets.Length == 0) return false;
             ShowWidgetList();
             return true;
         }

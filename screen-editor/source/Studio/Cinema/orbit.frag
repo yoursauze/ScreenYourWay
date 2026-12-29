@@ -4,6 +4,7 @@ const float radius = 2.16;
 const float camera = 1.22;
 const float focal = sqrt(camera * camera - 1.0);
 const float cloudTop = 1.00115;
+const vec3 axis = normalize(vec3(0.24, 1.0, -0.12));
 const mat3 turn = mat3(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
 
 mat2 rotateBy(float a)
@@ -14,7 +15,6 @@ mat2 rotateBy(float a)
 
 vec3 spin(vec3 p, float angle)
 {
-    const vec3 axis = normalize(vec3(0.24, 1.0, -0.12));
     float c = cos(angle);
     return p * c + cross(axis, p) * sin(angle) + axis * dot(axis, p) * (1.0 - c);
 }
@@ -114,10 +114,18 @@ vec3 settlements(vec3 p, float h, float pixel)
     float coast = 1.0 - smoothstep(0.0, 0.23, h);
     float populated = smoothstep(0.0, 0.85, towns + 0.37 * coast)
                     * (1.0 - smoothstep(0.48, 1.04, h));
-    float links = abs(field(turn * p * 104.0) + 0.14 * field(p * 368.0));
-    float road = 1.0 - smoothstep(0.01, 0.09, links);
+    // Broaden the narrow road profile at approximately constant integrated light.
+    float links = field(turn * p * 104.0) + 0.14 * field(p * 368.0);
+    float road = 0.75 * exp(-176.0 * links * links);
     float blocks = field(p * 765.0);
-    float points = field(turn * p * 1760.0);
+
+    // Filter before thresholding. Rotation moves points across the spin axis,
+    // so the coarser octave can retain full resolution along the axis.
+    vec3 broad = turn * (730.0 * p + (1760.0 - 730.0) * dot(p, axis) * axis);
+    float fine = 1.0 - smoothstep(0.25, 1.0, pixel * 1760.0);
+    // Preserve noise variance through the transition so the lights stay on.
+    vec2 weights = normalize(vec2(1.0 - fine, fine));
+    float points = dot(weights, vec2(field(broad), field(turn * p * 1760.0)));
     float lampsOn = smoothstep(0.32, 0.93, points + 0.6 * blocks + 0.3 * road);
     float light = populated * (0.13 + 0.17 * blocks + 0.41 * road + 2.0 * lampsOn);
     light += 0.18 * populated * (0.7 + 0.56 * field(p * 325.0));

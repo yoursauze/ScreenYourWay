@@ -118,6 +118,7 @@ internal static partial class StudioCheck
         Directory.CreateDirectory(folder);
         if (Directory.EnumerateFileSystemEntries(folder).Any()) return 2;
         JungleSceneService.CheckPausedCommit(Check);
+        JungleSceneService.CheckPausedBackground(Check);
         var entry=Environment.GetEnvironmentVariable("SCREENEDITOR_QA_LANDSCAPE") is string name
             ? Library.Catalog.Single(item=>item.File==name) : null;
         var controller=new JungleController(new SceneOptions());
@@ -144,12 +145,58 @@ internal static partial class StudioCheck
         return 0;
     }
 
+    private static void CheckColorEdit()
+    {
+        // Two materials share one part. Replacing zero channels must not lose the
+        // per-surface factor or the independent red/green/blue controls.
+        var asset=new GlbAsset([]);
+        asset.Surfaces.Add(new() { Points=[new(-1,-1,0),new(1,-1,0),new(-1,1,0)],
+            Triangles=[0,1,2], Tint=new(.16f,.64f,1,1) });
+        asset.Surfaces.Add(new() { Points=[new(1,-1,0),new(1,1,0),new(-1,1,0)],
+            Triangles=[0,1,2], Tint=new(1,.25f,.36f,1) });
+        var doc=new Scene(1,[new("tile","mesh","Плитка","#FF0000")
+        {
+            Geometry=new([-1,-1,0,1,-1,0,-1,1,0,1,1,0],[0,1,2,1,3,2]) { Asset=asset },
+            Values=new() { ["green"]=.7 }
+        }]);
+        var sample=WindowsSignals.Simulate(50);
+        var first=new byte[960*480*4];
+        var edited=new byte[first.Length];
+        var fresh=new byte[first.Length];
+        using var gpu=new GpuScene(doc);
+        gpu.Render(sample,0,first);
+        var next=doc.Snapshot();
+        next.Objects[0]=next.Objects[0] with { Color="#00FFB0" };
+        Check(gpu.TryEdit(doc,next),"3D · смена цвета использует прежние ресурсы GPU");
+        gpu.Render(sample,0,edited);
+        using var reference=new GpuScene(next);
+        reference.Render(sample,0,fresh);
+        static bool Match(byte[] a,byte[] b)
+        {
+            for (int i=0;i<a.Length;i++) if (Math.Abs(a[i]-b[i])>1) return false;
+            return true;
+        }
+        Check(!Match(first,edited) && Match(edited,fresh),"3D · новый цвет обеих поверхностей совпадает со свежей загрузкой");
+        Check(gpu.TryEdit(next,doc),"3D · возврат исходного цвета без пересборки");
+        gpu.Render(sample,0,edited);
+        Check(Match(edited,first),"3D · исходный цвет восстановлен без потери каналов");
+
+        using var live=new CustomBackground();
+        live.TryRender(new(doc,false,false,true),0,first);
+        var original=live.ActiveGpu;
+        Check(original!=null && live.TryRender(new(next,false,false,true),.01,edited) &&
+            ReferenceEquals(original,live.ActiveGpu) && Match(edited,fresh),
+            "3D · применение нового цвета к работающему фону сохраняет GPU и обновляет статичный кадр");
+    }
+
     internal static int Cinema(string path,string folder)
     {
         Directory.CreateDirectory(folder);
         if (Directory.EnumerateFileSystemEntries(folder).Any()) throw new IOException("Ожидался пустой каталог.");
         var doc=Scene.Read(path);
         using var renderer=new LiveSceneRenderer(Path.Combine(AppContext.BaseDirectory,"assets","live-scenes"));
+        StudioFeed.CheckSuperseded(Check);
+        CheckColorEdit();
         var pixels=new byte[960*480*4];
         int Changes(byte[] first,byte[] last)
         {
@@ -208,6 +255,51 @@ internal static partial class StudioCheck
         replacement.World.Ocean=!edit.World.Ocean;
         if (gpu.TryEdit(edit,replacement)) throw new InvalidDataException("Старая геометрия воды.");
         return movement>100 && reaction>100 ? 0 : 1;
+    }
+}
+
+internal sealed partial class StudioFeed
+{
+    internal static void CheckSuperseded(Action<bool,string> check)
+    {
+        var feed=new StudioFeed();
+        using var worker=new Worker(feed);
+        var doc=Scene.Read(Scenes.Program.Pulse);
+        var next=new Request(doc,WindowsSignals.Simulate(75),false,"sun");
+        var bitmap=MonitorOutput.NewBuffer(JungleSceneService.NativeSize);
+        var readout=new Readout();
+        feed.Set(new(doc,new StudioCheck.SampleOnRead(10,()=>feed.Set(next)),false,"sun"));
+        worker.Tick(0);
+        check(feed.frame==null && feed.controls.WorldValues.Count==0 && feed.ready==null && worker.HasWork,
+            "3D · заменённый запрос не выделяет буфер, не копирует пиксели и показания");
+        worker.Tick(.1);
+        check(feed.TryRead(bitmap,out var error) && error==null && feed.TryReadControls(ref readout) &&
+            readout.Selected=="sun","3D · после замены доставлен новый кадр с показаниями");
+        var previous=feed.frame!;
+        Array.Fill(previous,(byte)17);
+        feed.Set(new(doc,new StudioCheck.SampleOnRead(20,()=>feed.Set(null)),false,"sun"));
+        worker.Tick(.2);
+        check(ReferenceEquals(previous,feed.frame) && previous.All(b=>b==17) && feed.controls.WorldValues.Count==0 &&
+            feed.ready==null && worker.HasWork,"3D · отмена не перезаписывает готовый буфер и показания");
+        worker.Tick(.3);
+        check(feed.frame==null && !worker.HasWork,"3D · отмена освобождает ресурсы черновика");
+
+        feed.Set(new(doc,new StudioCheck.SampleOnRead(30,()=>
+        {
+            feed.Set(next);
+            throw new InvalidOperationException("stale");
+        }),false));
+        worker.Tick(.4);
+        check(feed.ready==null && worker.HasWork,"3D · ошибка старого запроса не заменяет новый");
+        worker.Tick(.5);
+        check(feed.TryRead(bitmap,out error) && error==null,"3D · новый запрос обработан после сбоя");
+        feed.Set(new(doc,new StudioCheck.SampleOnRead(40,()=>throw new InvalidOperationException("current")),false));
+        worker.Tick(.6);
+        check(!feed.TryRead(bitmap,out error) && error=="current","3D · ошибка текущего запроса доставлена");
+        feed.Set(new(doc,new StudioCheck.SampleOnRead(50,()=>feed.Fail("terminal")),false));
+        worker.Tick(.7);
+        check(!feed.TryRead(bitmap,out error) && error=="terminal" && feed.frame==null,
+            "3D · поздний результат не затирает остановку рендера");
     }
 }
 

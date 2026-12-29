@@ -7,7 +7,7 @@ namespace JungleScreen;
 
 // The editor posts immutable drafts. Only the render thread owns the GL resources.
 // Draft frames never enter the transport, export or live-panel queues.
-internal sealed class StudioFeed
+internal sealed partial class StudioFeed
 {
     internal sealed record Request(Scene Scene, IReadOnlyDictionary<string,double?> Sample, bool Animate, string? Selected=null);
 
@@ -33,18 +33,36 @@ internal sealed class StudioFeed
     private Request? ready;
     private byte[]? frame;
     private string? failure;
+    private bool terminal;
+
+    // Under gate, including when a terminal failure completes the same request.
+    private bool CanPublish(Request request) => !terminal && ReferenceEquals(Current,request);
+
+    // The shared renderer is gone. Complete both the pending request and any later request.
+    internal void Fail(string message)
+    {
+        lock (gate)
+        {
+            terminal = true;
+            failure = message;
+            ready = Current;
+            frame = null;
+            delivered.WorldValues.Clear();
+        }
+    }
 
     internal Action? Wake;
     internal void Set(Request? request)
     {
         lock (gate)
         {
-            if (!ReferenceEquals(Current,request))
+            if (terminal || !ReferenceEquals(Current,request))
             {
-                ready=null;
+                ready=terminal ? request : null;
                 delivered.WorldValues.Clear();
                 Volatile.Write(ref Current,request);
             }
+            if (terminal) return;
         }
         Wake?.Invoke();
     }
@@ -96,7 +114,7 @@ internal sealed class StudioFeed
             lock(feed.gate)
             {
                 feed.frame=null;
-                feed.ready=null;
+                if (!feed.terminal) feed.ready=null;
                 feed.delivered.WorldValues.Clear();
             }
         }
@@ -133,12 +151,15 @@ internal sealed class StudioFeed
                 gpu!.Render(next.Sample,dt,pixels);
                 lock (feed.gate)
                 {
-                    feed.frame??=new byte[pixels.Length];
-                    JungleFramePixels.CopyBgrx(MemoryMarshal.Cast<byte,uint>(pixels.AsSpan()),
-                        MemoryMarshal.Cast<byte,uint>(feed.frame.AsSpan()));
-                    feed.controls.Capture(gpu.FrameValues,next.Selected);
-                    feed.failure=null;
-                    feed.ready=next;
+                    if (feed.CanPublish(next))
+                    {
+                        feed.frame??=new byte[pixels.Length];
+                        JungleFramePixels.CopyBgrx(MemoryMarshal.Cast<byte,uint>(pixels.AsSpan()),
+                            MemoryMarshal.Cast<byte,uint>(feed.frame.AsSpan()));
+                        feed.controls.Capture(gpu.FrameValues,next.Selected);
+                        feed.failure=null;
+                        feed.ready=next;
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -147,10 +168,14 @@ internal sealed class StudioFeed
                 gpu=null;
                 lock (feed.gate)
                 {
-                    feed.failure=ex.GetBaseException().Message;
-                    feed.ready=next;
+                    if (feed.CanPublish(next))
+                    {
+                        feed.failure=ex.GetBaseException().Message;
+                        feed.ready=next;
+                    }
                 }
             }
+            // Even a superseded render advanced this GPU's simulation and edit base.
             last=next;
             previous=seconds;
         }

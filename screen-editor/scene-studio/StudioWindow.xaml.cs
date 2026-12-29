@@ -15,7 +15,8 @@ namespace JungleScreen.Scenes;
 internal partial class StudioWindow : Window
 {
     private readonly Dictionary<string, Slider> sliders = new();
-    private readonly Dictionary<string, TextBlock> numbers = new();
+    private readonly Dictionary<string, Button> numbers = new();
+    private readonly Dictionary<string, TextBlock> readings = new();
     private readonly WindowsSignals sensors = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer animation = new() { Interval = TimeSpan.FromMilliseconds(33) };
@@ -23,6 +24,7 @@ internal partial class StudioWindow : Window
     private Scene scene;
     private Part? active;
     private bool syncing = true;
+    private bool rebuildView;
     private bool dirty;
     private sealed record Edit(Scene Snapshot, int Selected, int Revision);
     private readonly List<Edit> undo = [], redo = [];
@@ -54,14 +56,23 @@ internal partial class StudioWindow : Window
         Shape.SelectedIndex = 0;
         Target.ItemsSource = Catalog.Properties.Select(x => new Choice(x.Key, x.Value.Title));
         Source.ItemsSource = Catalog.Signals.Select(x => new Choice(x.Key, x.Value.Title));
+        foreach (var key in Catalog.Signals.Keys)
+        {
+            var line = new TextBlock { Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.NoWrap };
+            readings.Add(key,line);
+            Readings.Children.Add(new Viewbox { Height = 20, HorizontalAlignment = HorizontalAlignment.Left,
+                StretchDirection = StretchDirection.DownOnly, Child = line });
+        }
         foreach (var (key, prop) in Catalog.Properties)
         {
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
             var title = new TextBlock { Text = prop.Title, Width = 110, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = prop.Title, VerticalAlignment = VerticalAlignment.Center };
-            var value = new TextBlock { Width = 54, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            value.Cursor = Cursors.Hand;
-            value.MouseLeftButtonDown += (_, _) =>
+            var value = new Button { Width = 54, MinHeight = 24, Padding = new Thickness(3,0,3,0),
+                HorizontalContentAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetAutomationId(value, "Value." + key);
+            value.Click += (_, _) =>
             {
+                if (active == null || ShowDriver(active.Id+"."+key)) return;
                 Advanced.IsExpanded = true;
                 Target.SelectedValue = key;
                 Target.Focus();
@@ -111,14 +122,28 @@ internal partial class StudioWindow : Window
         timer.Tick += (_, _) => Sample();
         animation.Tick += (_, _) =>
         {
+            if (WindowState == WindowState.Minimized) return;
             double dt = Math.Min(.1, clock.Elapsed.TotalSeconds);
             clock.Restart();
             View.Update(scene, sample, dt);
             Rain.Draw(View.Environment, View.Time);
         };
-        Loaded += (_, _) => { timer.Start(); Render(); };
-        StateChanged += (_, _) => Render();
+        Loaded += (_, _) => UpdateWindowState();
+        StateChanged += (_, _) => UpdateWindowState();
         Closed += (_, _) => { timer.Stop(); animation.Stop(); sensors.Dispose(); };
+    }
+
+    private void UpdateWindowState()
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            timer.Stop();
+            animation.Stop();
+            StopDisplay();
+            return;
+        }
+        if (IsLoaded) timer.Start();
+        Sample();
     }
 
     private void BeforeEdit(string? property = null)
@@ -192,13 +217,7 @@ internal partial class StudioWindow : Window
             Layout.IsEnabled = false;
             var geometry = await Task.Run(() => Glb.Read(dialog.FileName));
             if (!IsLoaded) return;
-            if (replace && active != null)
-            {
-                var next = active with { Shape = "mesh", Geometry = geometry, Clip = 0 };
-                ValidateReplacement(next);
-                Replace(next);
-                Inspect();
-            }
+            if (replace && active != null) ReplaceGeometry(geometry);
             else AddModel(geometry);
         }
         catch (Exception ex)
@@ -206,6 +225,16 @@ internal partial class StudioWindow : Window
             if (IsLoaded) MessageBox.Show(this, ex.Message, "Не удалось импортировать GLB");
         }
         finally { Layout.IsEnabled = true; }
+    }
+
+    private void ReplaceGeometry(GeometryData geometry)
+    {
+        if (active == null) return;
+        int clip = active.Clip < (geometry.Asset?.Clips.Length ?? 0) ? active.Clip : 0;
+        var next = active with { Shape = "mesh", Geometry = geometry, Clip = clip };
+        ValidateReplacement(next);
+        Replace(next);
+        Inspect();
     }
 
     internal void AddModel(GeometryData geometry)
@@ -228,23 +257,23 @@ internal partial class StudioWindow : Window
             redo.Clear();
             revision = savedRevision = 0;
             lastEdit = null;
+            Accurate.IsChecked=next.Landscape!="none";
+            if (next.Landscape!="none") EnvironmentPanel.IsExpanded=true;
         }
         Apply.Content = "В редактор";
         syncing = true;
         scene = next;
         submitted=null;
-        Accurate.IsChecked=scene.Landscape!="none";
         SyncWorld();
-        if (scene.Landscape!="none") EnvironmentPanel.IsExpanded=true;
         caption = name;
         dirty = revision != savedRevision;
         Camera.Value = next.Camera;
         View.Aim(next.Camera);
         Parts.ItemsSource = next.Objects;
         Parts.SelectedIndex = restoredSelection ?? (next.Objects.Count > 0 ? 0 : -1);
-        View.Build(next, reset: true);
+        rebuildView=true;
         syncing = false;
-        Inspect();
+        Inspect(keepTarget:restoredSelection.HasValue);
         Sample();
     }
 
@@ -311,7 +340,7 @@ internal partial class StudioWindow : Window
         submitted=null;
         Apply.Content = "В редактор";
         dirty = true;
-        View.Build(scene);
+        rebuildView=true;
         Inspect();
     }
 
@@ -324,11 +353,13 @@ internal partial class StudioWindow : Window
         }
     }
 
-    private void Inspect()
+    private void Inspect(bool keepTarget=false)
     {
         syncing = true;
+        string? previous = active?.Id;
         active = Parts.SelectedItem as Part;
         Inspector.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
+        if (active == null) RemoveTrack.IsEnabled = false;
         if (active != null)
         {
             PartTitle.Text = Catalog.Shapes.GetValueOrDefault(active.Shape, "Модель") + "  ·  " + active.Id;
@@ -336,7 +367,8 @@ internal partial class StudioWindow : Window
             SyncPhysics();
             SyncAppearance();
             foreach (var (key, slider) in sliders) slider.Value = active.Base(key);
-            Target.SelectedValue = active.Links.Keys.FirstOrDefault() ?? "size";
+            if (!keepTarget || active.Id != previous || Target.SelectedValue == null)
+                Target.SelectedValue = active.Links.Keys.FirstOrDefault() ?? "size";
             ShowLink();
         }
         syncing = false;
@@ -396,6 +428,7 @@ internal partial class StudioWindow : Window
         string key = (string)Target.SelectedValue;
         var prop = Catalog.Properties[key];
         active!.Tracks.TryGetValue(key, out var track);
+        RemoveTrack.IsEnabled = track != null;
         Goal.Text = (track?.To ?? prop.Max).ToString();
         Period.Text = (track?.Seconds ?? 4).ToString();
         active.Links.TryGetValue(key, out var link);
@@ -467,12 +500,13 @@ internal partial class StudioWindow : Window
 
     private void Sample()
     {
+        if (WindowState == WindowState.Minimized) return;
         bool demo = Simulate.IsChecked == true;
         ReadingTitle.Text = demo ? "Тестовые данные" : "Данные Windows";
         sensors.SetHardware(!demo && Hardware.IsChecked == true);
         sample = demo ? WindowsSignals.Simulate(Test.Value) : sensors.Read();
-        Readings.Text = string.Join("\n", Catalog.Signals.Select(x =>
-            $"{x.Value.Title}   " + (sample[x.Key] is double v ? $"{v:0.#} {x.Value.Unit}" : "—")));
+        foreach (var (key,signal) in Catalog.Signals)
+            readings[key].Text = signal.Title + "   " + (sample[key] is double v ? $"{v:0.#} {signal.Unit}" : "—");
         Render();
     }
 
@@ -481,13 +515,27 @@ internal partial class StudioWindow : Window
         Apply.Content = "В редактор";
         dirty = true;
         submitted=null;
-        if (rebuild) View.Build(scene);
+        rebuildView |= rebuild;
         Render();
+    }
+
+    private static void ShowNumber(Button button, double value)
+    {
+        string text = value.ToString("0.##");
+        if (Equals(button.Content,text)) return;
+        button.Content = text;
+        AutomationProperties.SetItemStatus(button,text);
     }
 
     private void Render()
     {
-        bool animate = IsLoaded && WindowState != WindowState.Minimized && Motion.IsChecked == true &&
+        if (WindowState == WindowState.Minimized) return;
+        if (rebuildView)
+        {
+            View.Build(scene);
+            rebuildView=false;
+        }
+        bool animate = IsLoaded && Motion.IsChecked == true &&
             Dynamics.Moving(scene, sample);
         View.Update(scene, sample, playing:animate && Accurate.IsChecked!=true);
         WorldInfo();
@@ -507,12 +555,16 @@ internal partial class StudioWindow : Window
         if (active == null) return;
         foreach (var (key, number) in numbers)
         {
-            bool bound = active.Links.ContainsKey(key) || active.Tracks.ContainsKey(key) || scene.Nodes.Any(n=>n.Target==active.Id+"."+key);
+            string target = active.Id+"."+key;
+            var node = scene.Nodes.FirstOrDefault(n=>n.Target==target);
+            bool bound = active.Links.ContainsKey(key) || active.Tracks.ContainsKey(key) || node!=null;
             double value = HasDraftValues && controls.Selected==active.Id
                 ? controls.PartValues[key] : View.Value(active.Id,key);
-            number.Text = value.ToString("0.##");
+            ShowNumber(number,value);
             number.Foreground = (Brush)FindResource(bound ? "Accent" : "Ink");
-            number.ToolTip = $"Базовое значение {active.Base(key)}. Настроить связь";
+            string action = node!=null ? $"Открыть узел {node.Id}" : "Настроить датчик или цикл";
+            number.ToolTip = $"Базовое значение {active.Base(key)}. {action}";
+            AutomationProperties.SetName(number, Catalog.Properties[key].Title + " · " + action);
         }
         Summary.Text = string.Join("",scene.Nodes.Where(n=>n.Target.StartsWith(active.Id+".",StringComparison.Ordinal))
             .Select(n=>$"Узел {n.Id} → {Catalog.Properties[n.Target.Split('.')[1]].Title}\n"))
@@ -576,20 +628,22 @@ internal partial class StudioWindow : Window
             e.Handled = true;
             return;
         }
-        if (Layout.IsEnabled && Keyboard.Modifiers == ModifierKeys.Control &&
-            Keyboard.FocusedElement is not TextBox && e.Key is Key.Z or Key.Y or Key.S)
+        e.Handled = Shortcut(e.Key, Keyboard.Modifiers, Keyboard.FocusedElement);
+    }
+
+    private bool Shortcut(Key key, ModifierKeys modifiers, IInputElement? focus)
+    {
+        if (Layout.IsEnabled && modifiers == ModifierKeys.Control && focus is not TextBox &&
+            key is Key.Z or Key.Y or Key.S)
         {
-            if (e.Key == Key.S) SaveScene(sender, e);
-            else if (e.Key == Key.Z) UndoClick(sender, e);
-            else RedoClick(sender, e);
-            e.Handled = true;
-            return;
+            if (key == Key.S) SaveScene(this, new());
+            else if (key == Key.Z) UndoClick(this, new());
+            else RedoClick(this, new());
+            return true;
         }
-        if (e.Key == Key.F11 || (e.Key == Key.Escape && Header.Visibility != Visibility.Visible))
-        {
-            Preview(sender, e);
-            e.Handled = true;
-        }
+        if (key != Key.F11 && (key != Key.Escape || Header.Visibility == Visibility.Visible)) return false;
+        Preview(this, new());
+        return true;
     }
 
     internal void Preview(object sender, RoutedEventArgs e)

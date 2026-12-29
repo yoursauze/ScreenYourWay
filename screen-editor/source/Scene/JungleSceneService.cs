@@ -19,6 +19,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
     private bool started;
     private bool stopping;
     private bool paused;
+    private bool resumePending;
     private bool outputOnly;
     private bool frameRequested;
     private string? hover;
@@ -81,6 +82,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 if (value)
                 {
                     frameRequested = false;
+                    resumePending = true;
                     Interlocked.Increment(ref pauseEpoch);
                     // A cancelled publication cannot advance preparedAt.
                     prepared?.Image.Dispose();
@@ -95,10 +97,11 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
     {
         lock (lifecycle)
         {
-            if (stopping || paused) return;
+            if (stopping) return;
             // Remember a miss even if the preview is minimized just after it.
-            frameRequested = true;
-            if (outputOnly) Monitor.PulseAll(lifecycle);
+            // A paused worker may need to retire a background, never to publish it.
+            if (!paused) frameRequested = true;
+            if (paused || outputOnly) Monitor.PulseAll(lifecycle);
         }
     }
 
@@ -158,9 +161,9 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
             double effectStartedAt = 0;
             while (!stop.IsCancellationRequested)
             {
-                if (WaitWhilePaused(music, game, updateRules, studioPreview))
+                if (WaitWhilePaused(music, game, updateRules, studioPreview, background))
                     nextFrame = Stopwatch.GetTimestamp();
-                bool byRequest, draftOnly;
+                bool byRequest, draftOnly, releaseBackground;
                 long epoch;
                 lock (lifecycle)
                 {
@@ -168,15 +171,24 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     epoch = Volatile.Read(ref pauseEpoch);
                     byRequest = outputOnly;
                     draftOnly = paused || byRequest && !frameRequested;
-                    if (draftOnly && !studioPreview.HasWork)
+                    // A pause, replacement and resume can all fit inside one draft tick.
+                    // Retire that old owner even if the new snapshot could reuse its GPU.
+                    releaseBackground = (draftOnly || resumePending) && background.NeedsRelease(Custom);
+                    if (draftOnly && !releaseBackground && !studioPreview.HasWork)
                     {
                         if (!paused) Monitor.Wait(lifecycle);
                         nextFrame = Stopwatch.GetTimestamp();
                         continue;
                     }
-                    if (!draftOnly) frameRequested = false;
+                    if (!draftOnly) frameRequested = resumePending = false;
                 }
 
+                if (releaseBackground)
+                {
+                    // Never hold lifecycle or frameGate across GL disposal or unsubscribe.
+                    background.Dispose();
+                    if (draftOnly) continue;
+                }
                 long now = Stopwatch.GetTimestamp();
                 if (draftOnly)
                 {
@@ -184,7 +196,8 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     // the live scene or publish an output frame on behalf of the editor.
                     studioPreview.Tick(Stopwatch.GetElapsedTime(start,now).TotalSeconds);
                     lock (lifecycle)
-                        if (!stopping && (paused || outputOnly && !frameRequested) && studioPreview.HasWork)
+                        if (!stopping && (paused || outputOnly && !frameRequested) && studioPreview.HasWork &&
+                            !background.NeedsRelease(Custom))
                             Monitor.Wait(lifecycle,32);
                     nextFrame = Stopwatch.GetTimestamp();
                     continue;
@@ -220,10 +233,11 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 var selected = controller.EvaluateTriggers(doc, reading, detectGames && game.Detected,
                     watchMusic && music.Playing, clock.Hour * 60 + clock.Minute,
                     controller.IsDemo ? examples : processes.Running);
-                bool captureFps = selected.Widgets.Any(w => w.Kind == "fps");
-                game.SetEnabled(detectGames || captureFps, captureFps);
                 var layout = selected.Resolve(reading);
-                music.SetAccess(StudioMusic.Required(watchMusic, layout.Widgets));
+                var demand = ProviderDemand(layout.Widgets, detectGames, watchMusic);
+                if (Volatile.Read(ref paused) || epoch != Volatile.Read(ref pauseEpoch)) continue;
+                game.SetEnabled(demand.Game, demand.Fps);
+                music.SetAccess(demand.Music);
                 weather.Frame = StudioWeather.Adjust(weather.Frame, layout);
                 var (temperature, waterLevel) = thermometer.Advance(reading.Celsius, options.LiveCpu, now);
                 float activity = (float)layout.Value("waterActivity", water.Advance(JungleSceneTuning.Activity(reading.LoadPercent), now));
@@ -241,29 +255,25 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 var (heat, cold, neutral, hot) = JungleSceneTuning.Thermal(temperature);
                 var waves = new JungleWaveLevels(options.Direct, options.Reflected, options.CrossSea, options.Chop).Normalize();
                 studioPreview.Tick(seconds);
-                if (Volatile.Read(ref paused) || epoch != Volatile.Read(ref pauseEpoch)) continue;
                 var selection = Custom;
+                if (Volatile.Read(ref paused) || epoch != Volatile.Read(ref pauseEpoch)) continue;
                 bool rendered;
                 try { rendered = background.TryRender(selection, seconds, pixels); }
-                catch (Exception ex) when (selection != null && ex is InvalidOperationException or ArgumentException or IOException)
+                catch (Exception ex) when (selection != null && CanRejectCustom(ex))
                 {
                     Debug.WriteLine(ex);
                     background.Dispose();
                     RejectCustom(selection);
                     continue;
                 }
-                if (rendered)
-                {
-                    provisional = false;
-                }
-                else
+                if (!rendered)
                 {
                     StudioLayers.Apply(renderer, layout);
                     renderer.Render("jungle", (float)seconds, heat, cold, neutral, hot, 1, activity, pixels, waves,
                         incident, weather.Frame, fill);
                 }
                 if (!PublishFrame(pixels, reading, weather.Readout, provisional, layout, music, game,
-                    selected, options, epoch, selection?.Document.ShowWidgets ?? true)) continue;
+                    selected, options, epoch)) continue;
                 string summary = $"CPU · {reading.Source}    |    {weather.Status}";
                 if (!summary.Equals(Status, StringComparison.Ordinal))
                     Volatile.Write(ref status, summary);
@@ -280,9 +290,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
         }
         catch (Exception error)
         {
-            Debug.WriteLine(error);
-            Volatile.Write(ref failure, new InvalidOperationException("Сцена недоступна. Передача остановлена.", error));
-            Volatile.Write(ref status, "Сцена недоступна · " + error.GetBaseException().Message);
+            ReportRenderFailure(error);
         }
         finally
         {
@@ -305,11 +313,33 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
         }
     }
 
+    private static bool CanRejectCustom(Exception error) =>
+        error is InvalidOperationException or ArgumentException or IOException or InvalidDataException;
+
+    private void ReportRenderFailure(Exception error)
+    {
+        Debug.WriteLine(error);
+        var problem = new InvalidOperationException("Сцена недоступна. Передача остановлена.", error);
+        Volatile.Write(ref failure, problem);
+        Volatile.Write(ref status, "Сцена недоступна · " + error.GetBaseException().Message);
+        Feed.Fail(problem.Message);
+    }
+
     private static void WatchApplications(TriggerProcesses processes, StudioTrigger[] rules) =>
         processes.Watch(rules.Where(t => t.Enabled && t.Event == "app")
             .Select(t => TriggerRules.ProcessKey(t.ProcessName)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
 
-    private bool WaitWhilePaused(StudioMusic music, StudioGame game, Action<StudioTrigger[]> updateRules, StudioFeed.Worker? preview=null)
+    private (bool Game, bool Fps, MusicAccess Music) ProviderDemand(StudioWidget[] widgets, bool detectGames, bool watchMusic)
+    {
+        // A rejected background still controls visibility. Rules and automatic
+        // mode need only game detection and the playback bit, never FPS or tags.
+        if (!State.ShowWidgets) widgets = [];
+        bool fps = Array.Exists(widgets, static w => w.Kind == "fps" && w.Opacity > 0);
+        return (detectGames || fps, fps, StudioMusic.Required(watchMusic, widgets));
+    }
+
+    private bool WaitWhilePaused(StudioMusic music, StudioGame game, Action<StudioTrigger[]> updateRules,
+        StudioFeed.Worker? preview = null, CustomBackground? background = null)
     {
         if (!Volatile.Read(ref paused))
             return false;
@@ -329,7 +359,10 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                 while (paused && !stopping)
                 {
                     updateRules(controller.Document.Triggers);
-                    if (preview?.HasWork==true) break;
+                    if (preview?.HasWork == true || background?.NeedsRelease(Custom) == true) break;
+#if STUDIO_CHECK
+                    if (background != null) beforePauseWait?.Invoke(background);
+#endif
                     Monitor.Wait(lifecycle);
                 }
                 return true;
@@ -341,6 +374,11 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
     private bool PublishFrame(byte[] pixels, JungleReading reading, JungleWeatherReadout? weather, bool provisional,
         StudioLayout layout, StudioMusic music, StudioGame game, StudioLayout selected, SceneOptions options, long epoch, bool showWidgets=true)
     {
+        var background = State;
+        showWidgets &= background.ShowWidgets;
+        // On a 3D background a hover can still reach the frame through the weather tile.
+        if (provisional && background.Selection != null)
+            provisional = showWidgets && layout.Widgets.Any(w => w.Kind == "weather");
         Bitmap frame = JungleFramePixels.CopyBitmap(pixels, NativeSize, spare);
         spare = null;
         try

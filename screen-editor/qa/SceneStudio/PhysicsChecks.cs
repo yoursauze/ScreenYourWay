@@ -160,6 +160,31 @@ internal static partial class Checks
                 (loaded["top"].Position - new Vector3D(0, -1, 0)).Length < .001,
                 $"StableStackMassRatio100 {rate} Hz");
 
+            Part[] balls = [Body("bottom", "sphere", y: -2, mass: .1),
+                Body("middle", "sphere", y: -1, mass: .1), Body("load", "sphere", mass: 10)];
+            var tower = Start(new(1, [.. balls]));
+            Run(tower, tower.Environment, 4 * rate, rate);
+            double sag = balls.Max(p => Math.Abs(tower[p.Id].Position.Y - p.Values["y"]));
+            double speed = balls.Max(p => tower[p.Id].Velocity.Length);
+            Check(sag < 1e-6 && speed < 1e-6, $"SupportChain {rate} Hz, sag={sag:G5}, speed={speed:G5}");
+
+            var calm = new World { Ocean = true, Values = new() { ["waves"] = 0 } };
+            foreach (int roll in new[] { -45, 45 })
+            {
+                var cube = Body("cube", mode: "float", mass: 6.5);
+                cube.Values["roll"] = roll;
+                var sea = Start(new(1, [cube]) { World = calm });
+                var hull = sea["cube"];
+                var axis = hull.Axes[0];
+                sea.Step(calm, sample, 1d / 120);
+                double omega = hull.AngularVelocity.Length;
+                sea.Step(calm, sample, 1d / rate - 1d / 120);
+                Run(sea, calm, 4 * rate - 1, rate);
+                Check(omega < 1e-8 && hull.AngularVelocity.Length < 1e-8 &&
+                    (hull.Axes[0] - axis).Length < 1e-7 && Math.Abs(hull.Position.Y - calm["water"]) < 1e-7,
+                    $"SymmetricBuoyancy {roll} deg {rate} Hz, first omega={omega:G5}");
+            }
+
             var shelf = Body("shelf", mode: "fixed");
             shelf.Values["height"] = .1;
             var drive = Start(new(1, [shelf, Body("ball", "sphere", y: .25, size: .2)]) { World = space, Nodes = [
@@ -293,13 +318,48 @@ internal static partial class Checks
         arm.Values["width"] = 3;
         arm.Values["height"] = .05;
         arm.Values["depth"] = .1;
-        var driven = Start(new(1, [arm, Body("other", x: 2)]) { World = space, Nodes = [
+        var miss = Body("miss", "sphere", x: -.6, y: .09, size: .1);
+        miss.Values["z"] = .101;
+        var sweep = new Scene(1, [arm, Body("other", x: 2), miss,
+            Body("hit", "sphere", x: -.6, y: .09, size: .1)]) { World = space, Nodes = [
             new("angle", "map", "cpu.load", Low: 50, High: 100),
-            new("turn", "scale", "angle", High: 180, Target: "arm.roll")] });
-        driven["other"].Velocity = new(1, 0, 0);
-        driven.Step(space, new Dictionary<string, double?> { ["cpu.load"] = 100 }, 1d / 120);
+            new("turn", "scale", "angle", High: 180, Target: "arm.roll")] };
+        // The centreline crosses the ball at 3.678 degrees. First touch occurs
+        // earlier, when the normal distance equals half-thickness plus radius.
+        var probe = Start(sweep);
+        var bar = probe["arm"];
+        bar.Current["roll"] = 180;
+        bar.Configure(1d / 120, true, true);
+        foreach (double radius in new[] { 1.4, .2 })
+        {
+            probe["hit"].Position.X = bar.Position.X + radius;
+            double t = Contacts.SafeInterval([bar, probe["hit"]], 1d / 120, 1d / (120 * 24));
+            double angle = Math.PI * 120 * t;
+            Check(Math.Abs(.09 * Math.Cos(angle) - radius * Math.Sin(angle) - .075) < 1e-7,
+                $"AngularContactTime, offset={radius}, angle={angle * 180 / Math.PI:G7} deg");
+        }
+
+        Dynamics Swing(int frames, int rate)
+        {
+            var d = Start(sweep);
+            var turn = new Dictionary<string, double?> { ["cpu.load"] = 100 };
+            d["other"].Velocity = new(1, 0, 0);
+            for (int i = 0; i < frames; i++) d.Step(space, turn, 1d / rate);
+            return d;
+        }
+        var driven = Swing(1, 120);
         Check(driven["arm"].Axes[0].X < -.999 && driven["other"].Position.X > 2.008,
             "a fast graph rotation cannot stall an unrelated body");
+        Check(driven["hit"].Position.Y > 2.9 && driven["miss"].Position == new Vector3D(-.6, .09, .101) &&
+            Math.Abs(driven["other"].Position.X - 2 - Math.Exp(-.24 / 120) / 120) < 1e-10,
+            $"AngularSweep, hit Y={driven["hit"].Position.Y:G6}, other X={driven["other"].Position.X:G9}");
+        var frame30 = Swing(1, 30);
+        var frame60 = Swing(2, 60);
+        Check(Math.Abs(frame30.Time - 1d / 30) < 1e-12 && Math.Abs(frame60.Time - frame30.Time) < 1e-12 &&
+            frame30["hit"].Position.Y > 2.9 && (frame30["hit"].Position - frame60["hit"].Position).Length < 1e-9 &&
+            (frame30["hit"].Velocity - frame60["hit"].Velocity).Length < 1e-9 &&
+            (frame30["other"].Position - frame60["other"].Position).Length < 1e-9,
+            $"AngularSweep 30/60 Hz, hit X={frame30["hit"].Position.X:G9}, other X={frame30["other"].Position.X:G9}");
 
         var needle = Body("needle", y: 2, size: .1, mass: .1, friction: .5);
         needle.Values["width"] = .1;

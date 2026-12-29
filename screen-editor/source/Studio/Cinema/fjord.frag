@@ -1,6 +1,7 @@
 // The plate and the camera share a 2:1 frame. Y grows down, world up is +Y.
 // Fjord.screenscene drives fillPower (aurora), waves and fall (snow).
 // Wind advects the mist and flakes. GpuScene draws both passes of the buoy.
+uniform float windTravel; // Integral of signed wind velocity in simulation time.
 const float horizon = .604;
 const float focal = .95;
 
@@ -173,7 +174,7 @@ vec3 fjord(vec2 uv, vec3 ray, float bank) {
 }
 
 float mist(vec2 uv) {
-    float x = uv.x-.007*sceneTime*air.x;
+    float x = uv.x-.007*windTravel;
     float haze = noise2(vec2(x*7.,uv.y*44.));
     float wisps = noise2(vec2(x*21.,uv.y*118.)+vec2(.047*sceneTime,0.));
     float height = (uv.y-.596+.020*(haze-.5))*26.;
@@ -187,8 +188,9 @@ float snow(vec2 uv) {
     for (int i=0; i<5; ++i) {
         float z = float(i);
         float scale = exp2(.65*z);
-        float t = sceneTime*(.48+.08*z);
-        vec2 p = uv*vec2(960,480)/(27.*scale) - t*vec2(.66*air.x,1.);
+        float speed = .48+.08*z;
+        float t = sceneTime*speed;
+        vec2 p = uv*vec2(960,480)/(27.*scale) - vec2(.66*speed*windTravel,t);
         p.x += .18*sin(2.*t+z*13.+uv.y*4.);
         vec3 seed = hash3(floor(p)+z*51.);
         vec2 center = .21+.58*seed.xy + vec2(.12,.06)*sin(t*3.+seed.yx*53.);

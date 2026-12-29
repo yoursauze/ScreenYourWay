@@ -99,7 +99,10 @@ vec2 impact(vec2 p, float depth, float age, float radius)
     float d = (r-front)*pixel;
     float crest = exp2(-sq(d*1.62));
     float trough = exp2(-sq((d+.97)*1.48));
-    float echo = exp2(-sq((r-.64*front)*pixel*1.92));
+    float behind = (r-.64*front)*pixel;
+    float echo = exp2(-sq(behind*1.92));
+    // The wide foreground ripple also resolves the trough behind its echo.
+    if (radius>60.) echo = 1.52*echo - .93*exp2(-sq((behind+.85)*1.8));
     float life = smoothstep(0.,.09,age)*(1.-smoothstep(.41,1.,age));
     float slope = (crest-trough+.4*echo)*life*normal.y;
     float light = (crest+.46*echo-.85*trough)*life*(.53+.47*abs(normal.y));
@@ -127,6 +130,13 @@ vec2 drip(vec2 p, float depth, float t, float radius)
     return impact(p,depth,t,radius);
 }
 
+vec2 poolOffset(vec2 p)
+{
+    vec2 d = p-vec2(309.,456.);
+    d.y += .024*d.x;
+    return d;
+}
+
 vec2 puddles(vec2 p, float depth)
 {
     // Equal ratios of distance to the horizon give narrower, denser rows
@@ -146,10 +156,13 @@ vec2 puddles(vec2 p, float depth)
     float strength = smoothstep(event.z,event.z+.24,air.z+.24);
     vec2 wave = impact(delta,scale,age,(18.+14.*rate.z)*scale)*strength;
 
-    // A drip from the awning lands inside the existing foreground rings.
-    vec2 pool = p-vec2(309.,455.5);
+    // Each drop keeps its impact point from approach through the last echo.
+    vec2 pool = poolOffset(p);
     wave *= smoothstep(.5,1.,length(pool/vec2(65.,10.)));
-    wave += 1.32*drip(pool,.91,mod(sceneTime+.37,2.38)-.12,62.);
+    float cycleTime = (sceneTime+.37)/1.24;
+    vec3 drop = random3(vec2(floor(cycleTime),71.));
+    pool -= (drop.xy-.5)*vec2(10.,1.6);
+    wave += 1.45*drip(pool,.91,fract(cycleTime)*1.24-.12,68.+18.*drop.z);
     wave += .87*drip(p-vec2(462.,441.),.87,mod(sceneTime+.61,1.81)-.12,49.);
     return wave;
 }
@@ -202,6 +215,19 @@ vec3 plate(vec2 uv)
               + texture(texture0,uv-vec2(d.x,-d.y)).rgb);
 }
 
+// Reconstruct the lamp reflection only inside the tilted footprint of the
+// baked rings. Take the asphalt grain above them and the warm light below.
+vec3 pavement(vec3 color, vec2 p)
+{
+    vec2 d = poolOffset(p);
+    float rim = length(d/vec2(69.,11.));
+    if (rim >= 1.3) return color;
+    vec3 farSide = textureLod(texture0,(p-vec2(4.,26.))/frame,0.).rgb;
+    vec3 nearSide = textureLod(texture0,(p+vec2(3.,16.-.64*d.y))/frame,0.).rgb;
+    vec3 streetlight = mix(farSide,nearSide,.18+.48*smoothstep(-9.,10.,d.y));
+    return mix(color,streetlight,.96*(1.-smoothstep(.94,1.3,rim)));
+}
+
 vec3 landscape(vec2 uv)
 {
     vec2 p = uv*frame;
@@ -229,6 +255,7 @@ vec3 landscape(vec2 uv)
     }
 
     vec3 color = plate(uv+offset/frame);
+    if (road>0.) color = pavement(color,p+offset);
     vec2 lamp = p-vec2(301.5,83.5);
     float width = 17.+max(lamp.y,0.)*.35;
     float cone = smoothstep(-1.,9.,lamp.y)*spot(lamp/vec2(width,123.));

@@ -5,21 +5,39 @@ namespace JungleScreen;
 
 internal sealed partial class JungleController
 {
-    internal Scene? AssistantDraft { get; set; }
-    internal long SceneRevision { get; set; }
+    internal Scene? AssistantDraft => SceneState.Draft;
+    internal long SceneRevision => SceneState.Revision;
+    internal long? TryStageScene(SceneState source, Scene? draft) => scene.TryStageScene(source, draft);
+}
+
+internal sealed partial class JungleSceneService
+{
+    // Parsing and asset validation happen outside the frame lock. A null draft only checks the preview.
+    internal long? TryStageScene(SceneState source, Scene? draft)
+    {
+        lock (frameGate)
+        {
+            if (!ReferenceEquals(source, state)) return null;
+            if (draft != null)
+                Volatile.Write(ref state, source with { Draft = draft, Revision = source.Revision + 1 });
+            return state.Revision;
+        }
+    }
 }
 
 internal static partial class StudioTools
 {
     private static BridgeReply SceneTool(JungleController controller, string session, JsonElement args, bool read)
     {
-        var current = controller.Custom?.Document;
+        static BridgeReply Stale() => BridgeReply.Fail("conflict", "Read screen_get_3d and preview again.");
+        var source = controller.SceneState;
+        var current = source.Selection?.Document;
         if (read)
         {
             // Do not expose user labels, triangle data, paths or hardware samples.
             return BridgeReply.Success(new
             {
-                session, version = 1, revision = controller.SceneRevision,
+                session, version = 1, revision = source.Revision,
                 shapes = Catalog.Shapes.Keys, properties = Catalog.Properties, signals = Catalog.Signals.Keys,
                 worldRanges = World.Ranges, operations = Patch.Operations, landscapes = Scenery.Kinds,
                 scene = current == null ? null : new
@@ -30,8 +48,8 @@ internal static partial class StudioTools
             });
         }
         if (args.GetProperty("session").GetString() != session ||
-            args.GetProperty("expectedRevision").GetInt64() != controller.SceneRevision)
-            return BridgeReply.Fail("conflict", "Read screen_get_3d and preview again.");
+            args.GetProperty("expectedRevision").GetInt64() != source.Revision)
+            return Stale();
         try
         {
             var json = args.GetProperty("scene").GetString()!;
@@ -52,12 +70,8 @@ internal static partial class StudioTools
             }
             next.Validate();
             bool preview = !args.TryGetProperty("preview", out var flag) || flag.GetBoolean();
-            if (!preview)
-            {
-                controller.AssistantDraft = next;
-                controller.SceneRevision++;
-            }
-            return BridgeReply.Success(new { preview, revision = controller.SceneRevision, objects = next.Objects.Count,
+            if (controller.TryStageScene(source, preview ? null : next) is not long revision) return Stale();
+            return BridgeReply.Success(new { preview, revision, objects = next.Objects.Count,
                 staged = !preview, applied = false });
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)

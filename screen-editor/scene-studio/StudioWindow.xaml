@@ -36,7 +36,7 @@
                 <TextBlock x:Name="FileLabel" Foreground="{StaticResource Secondary}" Margin="20,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             </DockPanel>
         </Border>
-        <Border x:Name="Sidebar" DockPanel.Dock="Left" Width="210" Padding="14,20,14,12" Background="{StaticResource Surface}">
+        <Border x:Name="Sidebar" DockPanel.Dock="Left" Width="210" Padding="14,12" Background="{StaticResource Surface}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top">
                     <DockPanel Margin="0,0,0,8">
@@ -48,11 +48,13 @@
                     <Button x:Name="Add" Content="+ Добавить" Click="AddPart" Background="{StaticResource Raised}" Margin="0,6,0,12"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Bottom">
-                    <Button x:Name="Remove" Content="Удалить объект" Click="RemovePart" Margin="0,8"/>
-                    <Separator Background="{StaticResource Outline}" Margin="0,6,0,14"/>
+                    <Button x:Name="Remove" Content="Удалить объект" Click="RemovePart" Margin="0,4"/>
+                    <Separator Background="{StaticResource Outline}" Margin="0,2,0,8"/>
                     <TextBlock x:Name="ReadingTitle" Text="Данные Windows" FontWeight="SemiBold"/>
-                    <ScrollViewer x:Name="ReadingsPanel" MaxHeight="71" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <TextBlock x:Name="Readings" Style="{StaticResource Hint}" LineHeight="21" Margin="0,4"/>
+                    <ScrollViewer x:Name="ReadingsPanel" MaxHeight="60" Margin="0,3" CanContentScroll="True"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  AutomationProperties.Name="Показания датчиков">
+                        <StackPanel x:Name="Readings"/>
                     </ScrollViewer>
                     <CheckBox x:Name="Hardware" Content="Датчики ЦП и GPU" Click="ModeChanged" Margin="0,4,0,8"/>
                     <CheckBox x:Name="Motion" Content="Движение" Click="ModeChanged" Margin="0,0,0,8"/>
@@ -127,7 +129,7 @@
                         </StackPanel>
                     </Expander>
                     <TextBlock Text="Базовые значения" FontWeight="SemiBold" Margin="0,10,0,4"/>
-                    <TextBlock Style="{StaticResource Hint}" Text="Фиолетовые числа задаёт датчик или цикл. Нажмите на число для настройки связи." Margin="0,0,0,6"/>
+                    <TextBlock Style="{StaticResource Hint}" Text="Фиолетовое число открывает узел, датчик или цикл. Щёлкните по нему или выберите его клавишей Tab и нажмите Enter." Margin="0,0,0,6"/>
                     <StackPanel x:Name="Controls"/>
                     <Expander Header="Физика и связи объектов" Foreground="{StaticResource Accent}" Margin="0,10,0,10">
                         <StackPanel>
@@ -147,7 +149,7 @@
                         <StackPanel><TextBlock Text="До" Style="{StaticResource Hint}"/><TextBox x:Name="Goal" AutomationProperties.Name="До"/></StackPanel>
                         <StackPanel><TextBlock Text="Период, с" Style="{StaticResource Hint}"/><TextBox x:Name="Period" AutomationProperties.Name="Период"/></StackPanel>
                         <Button Content="Задать цикл" Click="SetTrack"/>
-                        <Button Content="Снять цикл" Click="ClearTrack"/>
+                        <Button x:Name="RemoveTrack" Content="Снять цикл" IsEnabled="False" Click="ClearTrack"/>
                     </UniformGrid>
                     <TextBlock Text="Или датчик" Foreground="{StaticResource Ink}" Margin="0,8"/>
                     <ComboBox x:Name="Source" AutomationProperties.Name="Датчик" Margin="0,6" SelectionChanged="SourceChanged" SelectedValuePath="Key"/>

@@ -37,7 +37,7 @@ internal sealed record GeometryData(float[] Positions, int[] Indices)
     }
 }
 
-// Bare meshes use the original static reader. GLB with materials or animation uses GlbAsset.
+// The compact positions/indices representation cannot retain UVs or authored normals.
 internal sealed class Glb(JsonElement root, byte[] data)
 {
     private readonly List<Vector3> points = [];
@@ -86,7 +86,14 @@ internal sealed class Glb(JsonElement root, byte[] data)
                     }
             }
             NoExternalReferences(root);
-            if (new[] { "animations","skins","materials","images","textures" }.Any(k => root.TryGetProperty(k,out _)))
+            static bool HasSurfaceAttributes(JsonElement primitive)
+            {
+                var attributes = primitive.GetProperty("attributes");
+                return attributes.TryGetProperty("TEXCOORD_0",out _) || attributes.TryGetProperty("NORMAL",out _);
+            }
+            if (new[] { "animations","skins","materials","images","textures" }.Any(k => root.TryGetProperty(k,out _)) ||
+                root.GetProperty("meshes").EnumerateArray().Any(mesh =>
+                    mesh.GetProperty("primitives").EnumerateArray().Any(HasSurfaceAttributes)))
                 return GlbAsset.Load(bytes,root);
             return new Glb(root, bin).Convert();
         }

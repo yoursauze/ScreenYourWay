@@ -16,7 +16,7 @@ internal sealed class BodyState(Part part)
     internal double Glow, ClipTime;
     internal Vector3D Half, Extent;
     internal Matrix3D Rotation;
-    internal readonly Vector3D[] Axes = new Vector3D[3];
+    internal Basis Axes;
     internal bool Round;
     internal readonly Dictionary<string,double> Current = new();
     internal double this[string key] => Current[key];
@@ -24,10 +24,11 @@ internal sealed class BodyState(Part part)
 
     private Quaternion pose = Quaternion.Identity, command = Quaternion.Identity;
     private Vector3D drive, spin, inverse;
-    internal (int Ground, int Mobile, double Load) Support;
+    internal (int Level, int Count, double Load) Support;
     internal Vector3D Shift, Twist; // split positional impulses, never fed into velocity
     internal Vector3D Motion => Velocity + drive;
     internal Vector3D Spin => AngularVelocity + spin;
+    internal double SweepSpeed => Round ? 0 : Radius * Spin.Length;
     internal double MinHalf => Math.Min(Half.X, Math.Min(Half.Y, Half.Z));
     internal double HalfAt(int i) => i == 0 ? Half.X : i == 1 ? Half.Y : Half.Z;
 
@@ -100,20 +101,35 @@ internal sealed class BodyState(Part part)
         Velocity -= stopped;
     }
 
+    internal readonly struct Basis(Matrix3D m)
+    {
+        private readonly Vector3D x = new(m.M11, m.M12, m.M13);
+        private readonly Vector3D y = new(m.M21, m.M22, m.M23);
+        private readonly Vector3D z = new(m.M31, m.M32, m.M33);
+        internal Vector3D this[int i] => i == 0 ? x : i == 1 ? y : z;
+    }
+
+    // Probe a sweep without changing the pose used by the rest of the scene.
+    internal Basis AxesAt(double dt)
+    {
+        if (dt == 0 || Round || Spin.LengthSquared < 1e-24) return Axes;
+        var m = Rotation;
+        m.Rotate(new Quaternion(Spin, Spin.Length * dt * (180 / Math.PI)));
+        return new(m);
+    }
+
     internal void Prepare()
     {
         pose.Normalize();
         Rotation = Matrix3D.Identity;
         Rotation.Rotate(pose);
-        Axes[0] = new(Rotation.M11, Rotation.M12, Rotation.M13);
-        Axes[1] = new(Rotation.M21, Rotation.M22, Rotation.M23);
-        Axes[2] = new(Rotation.M31, Rotation.M32, Rotation.M33);
-        Extent = new(Project(new(1,0,0)), Project(new(0,1,0)), Project(new(0,0,1)));
+        Axes = new(Rotation);
+        Extent = new(Project(new(1,0,0), Axes), Project(new(0,1,0), Axes), Project(new(0,0,1), Axes));
     }
 
-    internal double Project(Vector3D n) => Round ? Radius :
-        Math.Abs(DotProduct(n, Axes[0])) * Half.X + Math.Abs(DotProduct(n, Axes[1])) * Half.Y +
-        Math.Abs(DotProduct(n, Axes[2])) * Half.Z;
+    internal double Project(Vector3D n, in Basis axes) => Round ? Radius :
+        Math.Abs(DotProduct(n, axes[0])) * Half.X + Math.Abs(DotProduct(n, axes[1])) * Half.Y +
+        Math.Abs(DotProduct(n, axes[2])) * Half.Z;
 
     internal Vector3D InverseInertia(Vector3D torque) => Weight == 0 ? default : Round ? torque * inverse.X :
         Axes[0] * (DotProduct(torque, Axes[0]) * inverse.X) +

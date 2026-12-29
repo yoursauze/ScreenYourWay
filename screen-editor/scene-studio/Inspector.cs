@@ -113,7 +113,6 @@ internal partial class StudioWindow
             ((FrameworkElement)fields.Title.Parent).Visibility=effects && !models && !active &&
                 !Scenery.Primary(key) && !scene.World.Ocean ? Visibility.Collapsed : Visibility.Visible;
             double value=HasDraftValues ? controls.WorldValues[key] : View.Environment[key];
-            fields.Value.Tag=value;
             fields.Value.Text=value.ToString("0.##");
             fields.Value.Foreground=(Brush)FindResource(active?"Accent":"Ink");
             fields.Value.ToolTip=active ? $"Узел {node!.Id}. Нажмите для настройки" : "Ручное значение";
@@ -141,19 +140,12 @@ internal partial class StudioWindow
                 ToolTip="Оставить текущее значение и снять связь. Ctrl+Z вернёт её." };
             manual.Click+=(_,_)=>ManualValue(key);
             worldLabels[key]=(title,number,manual);
-            void ShowDriver()
-            {
-                if (scene.Nodes.FirstOrDefault(n=>n.Target=="world."+key) is not {} node) return;
-                var dialog=new NodeWindow(scene) { Owner=this };
-                dialog.Select(node);
-                if (dialog.ShowDialog()==true) ApplyNodes(dialog.Nodes);
-            }
-            number.MouseLeftButtonUp+=(_,_)=>ShowDriver();
+            number.MouseLeftButtonUp+=(_,_)=>ShowDriver("world."+key);
             number.KeyDown+=(_,e)=>
             {
                 if (e.Key!=Key.Enter && e.Key!=Key.Space) return;
                 e.Handled=true;
-                ShowDriver();
+                if (!e.IsRepeat) ShowDriver("world."+key);
             };
             row.Children.Add(title);
             var input=new Grid();
@@ -174,13 +166,26 @@ internal partial class StudioWindow
         }
     }
 
+    private bool ShowDriver(string target)
+    {
+        if (scene.Nodes.FirstOrDefault(n=>n.Target==target) is not {} node) return false;
+        var dialog=new NodeWindow(scene,node);
+        if (ConfirmDriver(dialog)) ApplyNodes(dialog.Nodes);
+        return true;
+    }
+
+    protected virtual bool ConfirmDriver(NodeWindow dialog)
+    {
+        dialog.Owner=this;
+        return dialog.ShowDialog()==true;
+    }
+
     internal void ManualValue(string key)
     {
         int i=Array.FindIndex(scene.Nodes,n=>n.Target=="world."+key);
         if (i<0) return;
         var range=World.Ranges[key];
-        double value=HasDraftValues ? controls.WorldValues[key] :
-            worldLabels[key].Value.Tag is double shown ? shown : View.Environment[key];
+        double value=HasDraftValues ? controls.WorldValues[key] : View.Environment[key];
         BeforeEdit();
         scene.Nodes[i]=scene.Nodes[i] with { Target="" };
         scene.World.Values[key]=Math.Clamp(value,range.Min,range.Max);
@@ -266,14 +271,14 @@ internal partial class StudioWindow
 
     private void ClearTrack(object sender, RoutedEventArgs e)
     {
-        if (active == null) return;
+        if (active == null || Target.SelectedValue is not string key || !active.Tracks.ContainsKey(key)) return;
         BeforeEdit();
-        active.Tracks.Remove((string)Target.SelectedValue);
+        active.Tracks.Remove(key);
         ShowLink();
         Changed();
     }
 
-    private void Restart(object sender, RoutedEventArgs e) { submitted=null; View.Build(scene); Render(); }
+    private void Restart(object sender, RoutedEventArgs e) { submitted=null; rebuildView=true; Render(); }
     private void LoadDraft(object sender, RoutedEventArgs e)
     {
         if (Draft?.Invoke() is Scene draft && CanReplace())

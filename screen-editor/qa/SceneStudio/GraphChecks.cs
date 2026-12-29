@@ -3,7 +3,10 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Runtime.InteropServices;
@@ -13,7 +16,9 @@ namespace JungleScreen.Scenes;
 
 internal static partial class Checks
 {
-    internal static Scene RigScene(string? dir)
+    internal static Scene RigScene(string? dir) => RigScene(dir,["Wave"]);
+
+    private static Scene RigScene(string? dir,string[] clipNames)
     {
 
         using var buffer=new MemoryStream();
@@ -59,7 +64,8 @@ internal static partial class Checks
             materials=new[]{new {pbrMetallicRoughness=new {baseColorTexture=new {index=0},metallicFactor=.25,roughnessFactor=.65}}},
             meshes=new[]{new { primitives=new[]{new {attributes=new {POSITION=0,TEXCOORD_0=1,JOINTS_0=2,WEIGHTS_0=3},indices=4,material=0}}}},
             skins=new[]{new {joints=new[]{1,2},skeleton=1,inverseBindMatrices=7}},
-            animations=new[]{new {name="Wave",samplers=new[]{new {input=5,output=6}},channels=new[]{new {sampler=0,target=new {node=2,path="translation"}}}}}
+            animations=clipNames.Select(name=>new {name,samplers=new[]{new {input=5,output=6}},
+                channels=new[]{new {sampler=0,target=new {node=2,path="translation"}}}})
         });
         var header=Encoding.UTF8.GetBytes(json.PadRight((json.Length+3)&~3));
         using var glb=new MemoryStream();
@@ -83,6 +89,18 @@ internal static partial class Checks
         };
     }
 
+    // Exercise the real property buttons without showing a modal window on the desktop.
+    private sealed class InspectorProbe(Scene scene) : StudioWindow(scene,(_,_,_)=>{},true,"Пульс")
+    {
+        internal readonly List<string?> Opened=[];
+        protected override bool ConfirmDriver(NodeWindow dialog)
+        {
+            Opened.Add(dialog.SelectedForCheck);
+            dialog.Close();
+            return false;
+        }
+    }
+
     private static void GraphTests(string dir)
     {
         // The old single-part check loses the parent, even for an otherwise valid binding.
@@ -101,12 +119,59 @@ internal static partial class Checks
             "undo binding preserves parent");
         var pulse=Scene.Read(Program.Pulse);
         Check(Program.Evaluate(pulse,["cpu.load=100"])["sun"]["height"]==1.42,"evaluate graph from CLI");
-        var demo=new StudioWindow(pulse,(_,_,_)=>{},true,"Пульс");
+        var demo=new InspectorProbe(pulse);
         demo.MaterialPanel.IsExpanded=true;
         var cold=Snapshot(demo,dir,"pulse-low",1200,780,0);
         var hot=Snapshot(demo,dir,"pulse-high",1200,780,100);
         Check(!cold.SequenceEqual(hot) && demo.View.Value("sun","height")==1.42,"paused test signal changes textured geometry");
         Snapshot(demo,dir,"pulse-compact",910,540,50);
+        demo.ReadingsPanel.ScrollToVerticalOffset(6);
+        demo.MaterialPanel.IsExpanded=false;
+        demo.Layout.UpdateLayout();
+        var height=demo.Controls.Children.OfType<DockPanel>().SelectMany(row=>row.Children.OfType<Button>())
+            .Single(button=>AutomationProperties.GetAutomationId(button)=="Value.height");
+        height.BringIntoView();
+        Snapshot(demo,dir,"pulse-gpu",910,540,100);
+        Check(height.Focusable && height.IsTabStop && KeyboardNavigation.GetAcceptsReturn(height),
+            "Pulse height supports Tab and Enter on a WPF button");
+        Check(AutomationProperties.GetName(height).Contains("volume") && Equals(height.Content,1.42.ToString("0.##")),
+            "Pulse height points to volume at full load");
+        var hit=VisualTreeHelper.HitTest(demo.Layout,height.TranslatePoint(new Point(24,12),demo.Layout));
+        Check(hit!=null && height.IsAncestorOf(hit.VisualHit),"Pulse height button receives pointer hits");
+        height.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        using (var input=new HwndSource(new HwndSourceParameters("StudioCheck") { WindowStyle=0 }))
+        {
+            void KeyEvent(Key key,RoutedEvent action) =>
+                height.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,input,Environment.TickCount,key) { RoutedEvent=action });
+            KeyEvent(Key.Enter,Keyboard.KeyDownEvent);
+            KeyEvent(Key.Enter,Keyboard.KeyUpEvent);
+            KeyEvent(Key.Space,Keyboard.KeyDownEvent);
+            KeyEvent(Key.Space,Keyboard.KeyUpEvent);
+        }
+        Check(demo.Opened.SequenceEqual(["volume","volume","volume"]) && !demo.Advanced.IsExpanded &&
+            !demo.Undo.IsEnabled,"Click, Enter and Space open volume and cancel without an edit");
+        var size=demo.Controls.Children.OfType<DockPanel>().SelectMany(row=>row.Children.OfType<Button>())
+            .Single(button=>AutomationProperties.GetAutomationId(button)=="Value.size");
+        size.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(demo.Opened.Count==3 && demo.Advanced.IsExpanded && (string)demo.Target.SelectedValue=="size",
+            "a property without a driver opens sensor and track settings");
+        void CheckGpuRows(params string[] keys)
+        {
+            var panel=demo.ReadingsPanel;
+            foreach (string key in keys)
+            {
+                var line=demo.Readings.Children.OfType<Viewbox>().Select(box=>(TextBlock)box.Child)
+                    .Single(text=>text.Text.StartsWith(Catalog.Signals[key].Title,StringComparison.Ordinal));
+                var bounds=line.TransformToAncestor(panel).TransformBounds(new Rect(line.RenderSize));
+                Check(bounds.Height>=12 && bounds.Width>0 && new Rect(panel.RenderSize).Contains(bounds),
+                    $"compact complete row {key}");
+            }
+        }
+        CheckGpuRows("gpu.load","gpu.temp");
+        demo.ReadingsPanel.ScrollToBottom();
+        demo.Layout.UpdateLayout();
+        CheckGpuRows("gpu.fan","gpu.watts");
+        StudioWindow.CheckInspectorHistory(Check);
         var signal=WindowsSignals.Simulate(50);
         var draft=new Scene(1,[]) {Nodes=[new("gain","map","cpu.load",High:100,Target:"world.power")]};
         Check(!Dynamics.Moving(draft,signal),"static graph skips animation");
@@ -117,6 +182,8 @@ internal static partial class Checks
         math.Update(signal,2,.1);
         Check(math.Read("out")==1 && math.Read("avg") is >0 and <1,"math, wave, threshold and smoothing");
         var scene=RigScene(dir);
+        var twoClips=RigScene(null,["Wave","Second"]);
+        StudioWindow.CheckClipReplacement(Check,twoClips,scene.Objects[0].Geometry!);
         string file=Path.Combine(dir,"rig.screenscene");
         scene.Save(file);
         var copy=Scene.Read(file);
@@ -177,8 +244,7 @@ internal static partial class Checks
     private static void NodeEditorTests(Scene pulse,Action<string,BitmapSource> capture)
     {
         var initial=pulse.Nodes.ToArray();
-        var graph=new NodeWindow(pulse);
-        graph.Select(pulse.Nodes[2]);
+        var graph=new NodeWindow(pulse,pulse.Nodes.Single(n=>n.Target=="sun.height"));
         var root=(FrameworkElement)graph.Content;
         static IEnumerable<FrameworkElement> Elements(FrameworkElement element)
         {
@@ -301,11 +367,137 @@ internal static partial class Checks
         Check(Math.Abs(studio.View.Environment["rimPower"]-2.7)<1e-6,"manual control preserves the displayed output");
         studio.UndoClick(studio,new());
         Check(Math.Abs(studio.View.Environment["rimPower"]-.2)<1e-6,"undo restores world driver and signal response");
+
+        var branches=new Scene(1,[]) { Nodes=[new("n1","map","cpu.load",High:100),
+            new("n2","add","n1","time"),new("n3","add","n2","cpu.load")] };
+        graph=new NodeWindow(branches);
+        graph.Select(branches.Nodes[2]);
+        root=(FrameworkElement)graph.Content;
+        Frame("graph-lanes",1300,715,"n3");
+        Point Lane(string id) => ((PathGeometry)Find<System.Windows.Shapes.Path>("Wire."+id+".B").Data)
+            .Figures.Single().Segments.OfType<LineSegment>().Single().Point;
+        var second=Lane("n2");
+        var third=Lane("n3");
+        Check(Math.Abs(second.Y-third.Y)>=6 && Math.Min(second.Y,third.Y)>2 && second.X<third.X,
+            "separate B lanes for time to n2 and cpu.load to n3");
+        graph.Select(branches.Nodes[0]);
+        var low=Find<TextBox>("Low");
+        low.Text="100";
+        Find<TextBox>("High").Text="0";
+        Click("Done");
+        Frame("graph-range",800,480,"n1");
+        Check(ReferenceEquals(FocusManager.GetFocusedElement(graph),low),"Done focuses invalid minimum");
+        FocusManager.SetFocusedElement(graph,Find<Button>("Done"));
+        Click("Done");
+        Check(Status().Contains("Минимум") && graph.Nodes.SequenceEqual(branches.Nodes) &&
+            ReferenceEquals(FocusManager.GetFocusedElement(graph),low) &&
+            AutomationProperties.GetLiveSetting(Find<TextBlock>("Status"))==AutomationLiveSetting.Polite &&
+            graph.DialogResult==null && low.Text=="100" && Find<TextBox>("High").Text=="0",
+            "repeated Done keeps draft and rejects reversed bounds");
+        Check(graph.CheckEscape() && low.Text=="0" && Find<TextBox>("High").Text=="100" &&
+            Find<Button>("Cancel").IsCancel,"Esc discards fields, ignores repeats and allows a new press to cancel");
+        Click("Output.time");
+        Check(graph.CheckEscape() && !Find<Button>("Undo").IsEnabled,"held Esc cancels only the wire");
     }
+}
+
+internal sealed partial class NodeWindow
+{
+    internal string? SelectedForCheck => selected;
+    internal bool CheckEscape() => HandleEscape(false) && HandleEscape(true) && !HandleEscape(false);
 }
 
 internal partial class StudioWindow
 {
+    internal static void CheckClipReplacement(Action<bool,string> check,Scene doc,GeometryData single)
+    {
+        var editor=new StudioWindow(doc,demo:true);
+        editor.Clips.SelectedIndex=1;
+        var replacement=Glb.Parse(doc.Objects[0].Geometry!.Asset!.Bytes);
+        editor.ReplaceGeometry(replacement);
+        check(editor.active!.Clip==1 && editor.Clips.SelectedIndex==1 && ReferenceEquals(editor.active.Geometry,replacement),
+            "GLB replacement keeps a compatible second clip");
+        editor.ReplaceGeometry(single);
+        check(editor.active.Clip==0 && editor.Clips.SelectedIndex==0,"missing replacement clip falls back to first");
+        editor.UndoClick(editor,new());
+        check(editor.active.Clip==1 && editor.Clips.SelectedIndex==1,"undo restores replacement clip and selection");
+        editor.ReplaceGeometry(single with { Asset=null });
+        check(editor.active.Clip==0 && editor.Clips.Visibility==Visibility.Collapsed,
+            "replacement without clips hides animation selection");
+    }
+
+    internal static void CheckInspectorHistory(Action<bool,string> check)
+    {
+        var doc=new Scene(1,[new("ball","sphere","Шар","#FFFFFF")])
+        {
+            Landscape="fjord",
+            Nodes=[new("wave","wave","time",Low:1,High:0,Target:"world.power")]
+        };
+        var studio=new StudioWindow(doc,demo:true);
+        check(studio.Motion.IsChecked==SystemParameters.ClientAreaAnimation,"motion follows system on first open");
+        studio.Motion.IsChecked=!SystemParameters.ClientAreaAnimation;
+        studio.Accurate.IsChecked=false;
+        studio.EnvironmentPanel.IsExpanded=false;
+        studio.Target.SelectedValue="height";
+        studio.Goal.Text="2";
+        studio.Period.Text="3";
+        studio.SetTrack(studio,new());
+        check(studio.RemoveTrack.IsEnabled && studio.Shortcut(Key.Z,ModifierKeys.Control,studio.RemoveTrack),
+            "Ctrl+Z after creating height track");
+        check(studio.Accurate.IsChecked==false && !studio.EnvironmentPanel.IsExpanded &&
+            studio.Motion.IsChecked!=SystemParameters.ClientAreaAnimation && !studio.RemoveTrack.IsEnabled,
+            "undo keeps WPF, collapsed environment and explicit motion, disables removal");
+        studio.Goal.Text="1,2";
+        studio.Period.Text="7";
+        studio.ClearTrack(studio,new());
+        check(studio.Goal.Text=="1,2" && studio.Period.Text=="7" &&
+            studio.Redo.IsEnabled && !studio.Undo.IsEnabled && !studio.dirty,"empty removal preserves fields and redo");
+        check(!studio.Shortcut(Key.Y,ModifierKeys.Control,studio.Goal) &&
+            studio.Shortcut(Key.Y,ModifierKeys.Control,studio.Redo) && studio.RemoveTrack.IsEnabled &&
+            studio.active!.Tracks["height"].Seconds==3 && studio.Accurate.IsChecked==false &&
+            !studio.EnvironmentPanel.IsExpanded && studio.Motion.IsChecked!=SystemParameters.ClientAreaAnimation,
+            "Ctrl+Y outside text restores the track without resetting the view");
+        studio.RemoveTrack.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        check(!studio.RemoveTrack.IsEnabled && !studio.active!.Tracks.ContainsKey("height"),
+            "existing track can still be removed");
+
+        var wave=new StudioWindow(doc.Snapshot(),demo:true);
+        wave.Accurate.IsChecked=false;
+        for (int i=0;i<5;i++) wave.View.Update(wave.scene,wave.sample,.1);
+        double crest=wave.View.Environment["power"];
+        wave.ManualValue("power");
+        check(Math.Abs(crest-1)<1e-12 && wave.scene.World["power"]==crest && wave.scene.Nodes[0].Target=="",
+            "WPF manual capture uses live 1 s wave after five 0.1 s steps");
+        wave.UndoClick(wave,new());
+        check(wave.scene.Nodes[0].Target=="world.power","undo restores wave driver");
+
+        var feed=new StudioFeed();
+        var paused=new StudioWindow(Scene.Read(Program.Pulse),demo:true) { Feed=feed };
+        paused.Accurate.IsChecked=true;
+        paused.EnvironmentPanel.IsExpanded=true;
+        paused.Test.Value=0;
+        paused.Camera.Value=24;
+        paused.UndoClick(paused,new());
+        paused.RedoClick(paused,new());
+        check(paused.Accurate.IsChecked==true && paused.EnvironmentPanel.IsExpanded,
+            "history preserves exact preview and expanded environment without landscape");
+        feed.Set(new(paused.scene.Snapshot(),paused.sample,true));
+        paused.timer.Start();
+        paused.animation.Start();
+        paused.display.Start();
+        paused.WindowState=WindowState.Minimized;
+        paused.UpdateWindowState();
+        paused.Test.Value=100;
+        paused.Changed(true);
+        check(!paused.timer.IsEnabled && !paused.animation.IsEnabled && !paused.display.IsEnabled &&
+            feed.Current==null && paused.rebuildView && paused.View.Value("sun","height")==.8,
+            "minimizing stops display, sampling and animation and defers the rebuild");
+        paused.WindowState=WindowState.Normal;
+        paused.UpdateWindowState();
+        check(!paused.rebuildView && paused.View.Value("sun","height")==1.42 && paused.Accurate.IsChecked==true,
+            "restoring displays the latest signal and keeps exact mode");
+    }
+
     internal static void CheckDraftFrames(Action<bool,string> check)
     {
         var editor=new StudioWindow(Scene.Read(Program.Pulse),demo:true);
@@ -384,7 +576,7 @@ internal partial class StudioWindow
         double value=Power(.08);
         window.Sample(); // the one-second timer must leave the displayed GL frame intact
         bool shown=window.worldLabels["power"].Value.Text==value.ToString("0.##") &&
-            window.numbers["size"].Text==(1+value).ToString("0.##");
+            Equals(window.numbers["size"].Content,(1+value).ToString("0.##"));
         window.ManualValue("power");
         check(shown && Math.Abs(doc.World["power"]-value)<1e-12 && doc.Nodes[2].Target=="",
             "3D · обновление сигнала сохраняет показания и точное ручное значение волны");

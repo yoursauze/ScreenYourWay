@@ -489,6 +489,6 @@ internal partial class AtlasWindow
 internal sealed partial class JungleSceneService
 {
     internal Bitmap LiveTestFrame => prepared!.Image;
-    internal void FailLiveTest() => Volatile.Write(ref failure, new InvalidOperationException("Сцена недоступна."));
+    internal void FailLiveTest() => ReportRenderFailure(new InvalidOperationException("Сцена недоступна."));
 }
 #endif

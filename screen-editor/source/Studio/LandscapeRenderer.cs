@@ -31,7 +31,7 @@ internal sealed class LandscapeRenderer : IDisposable
         """;
     private readonly Shader program;
     private readonly Texture2D plate;
-    private readonly int time,atmosphere,lights,sun;
+    private readonly int time,atmosphere,lights,sun,travel;
 
     internal LandscapeRenderer(string kind)
     {
@@ -46,6 +46,7 @@ internal sealed class LandscapeRenderer : IDisposable
         try
         {
             time=Raylib.GetShaderLocation(program,"sceneTime");
+            travel=kind=="fjord" ? Raylib.GetShaderLocation(program,"windTravel") : -1;
             atmosphere=Raylib.GetShaderLocation(program,"air");
             lights=Raylib.GetShaderLocation(program,"lamps");
             sun=Raylib.GetShaderLocation(program,"sunPos");
@@ -67,9 +68,10 @@ internal sealed class LandscapeRenderer : IDisposable
         catch { Dispose(); throw; }
     }
 
-    internal void Draw(World w,double seconds,int width,int height)
+    internal void Draw(World w,double seconds,double windTravel,int width,int height)
     {
         if (time>=0) Raylib.SetShaderValue(program,time,(float)seconds,ShaderUniformDataType.Float);
+        if (travel>=0) Raylib.SetShaderValue(program,travel,(float)windTravel,ShaderUniformDataType.Float);
         if (atmosphere>=0) Raylib.SetShaderValue(program,atmosphere,
             new Vector4((float)w["wind"],(float)w["waves"],(float)w["fall"],(float)w["water"]),ShaderUniformDataType.Vec4);
         if (lights>=0) Raylib.SetShaderValue(program,lights,
