@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "world": {"values":{"fillPower":1.2,"fillZ":2,"rimX":-3,"rimY":0,"rimZ":1}},
+  "objects": [
+    {"id":"sun","shape":"sphere","name":"Ядро · CPU","color":"#FFFFFF","values":{"size":1.517,"spin":11,"roll":43,"glow":0.44,"metal":0.14,"rough":0.36,"y":0.16},"texture":"iVBORw0KGgoAAAANSUhEUgAAAQAAAACACAIAAABr1yBdAAADSElEQVR4nO3dsW1VQRAF0GnCMQEBUAAEkCACiqAHp3RDRkxIPeT0YAhAyELfX9YSLHfvkbaAMyPd5L2d2fnx/fPv8/HZ/fPp6Ytf5+XNm/vn7suHP+fr63ePPHe3z++ftzfvH3++vXpy5fDz/4t/ovXp3eff7p9cenrr+f8H/0Tr07vPv90/0fr07vNv90+0Pr37/Nv9E61P7z7/dv9E69O7z7/dP9H69O7zb/dPtD69+/zb/ROtT+8+/3a/APBX+ydan959/u1+AeCv9k+0Pr37/Nv9AsBf7RcA/mq/APBX+wWAv9rvKxB/tV8A+Kv9/gTzV/sFgL/a7zYof7XfPAB/td9EGH+130wwf7XfVgj+ar+9QPzVfpvh+Kv9doPyV/tth+av9s8BNfDzL/vngBr4+Zf9c0YZ/Pxr/jmgBn7+Zf8cUAM//7L/7wAk1sDPv+y/EIC4Gvj5l/2XA5BVAz//sv/BAATVwM+/7L8WgJQa+PmX/XNADfz8y34B4K/2zwE18PMv+wWAv9o/B9TAz7/sFwD+ar8A8Ff7BYC/2i8A/NV+X4H4q/0CwF/t9yeYv9ovAPzVfrdB+av95gH4q/0mwvir/WaC+av9tkLwV/vtBeKv9tsMx1/ttxuUv9pvOzR/td/7APzVfi/E8Ff7vRHGX+33SiR/td87wfzVfi/F81f7J1qf3n3+7f6J1qd3n3+7f6L16d3n3+6faH169/m3+ydan959/u1+AeCv9k+0Pr37/Nv9AsBf7Z9ofXr3+bf7BYC/2i8A/NV+AeCv9gsAf7XfVyD+ar8A8Ff7/Qnmr/YLAH+1321Q/mq/eQD+ar+JMP5qv5lg/mq/rRD81X57gfir/TbD8Vf77Qblr/bbDs1f7fc+AH+13wsx/NV+b4TxV/u9Eslf7fdOMH+130vx/NX+CwGIq4Gff9l/OQBZNfDzL/sfDEBQDfz8y/5rAUipgZ9/2T8H1MDPv+wXAP5q/xxQAz//sl8A+Kv9c0AN/PzLfgHgr/YLAH+1XwD4q/0CwF/t9xWIv9ovAPzVfn+C+av9AsBf7XcblL/abx6Av9pvIoy/2m8mmL/abysEf7XfXiD+ar/NcPzVfrtB+av9tkPzV/t/AtnC0LydKyS5AAAAAElFTkSuQmCC"},
+    {"id":"halo","shape":"ring","name":"Контур","color":"#FF9A5A","values":{"size":2.701,"tilt":75,"height":0.24,"glow":0.68,"metal":0.35,"y":0.16}},
+    {"id":"body","shape":"ring","name":"Обод","color":"#ACB4D6","values":{"size":2.96,"tilt":75,"height":1.55,"glow":0.03,"metal":0.72,"rough":0.3,"y":0.16}},
+    {"id":"meridian","shape":"ring","name":"Меридиан","color":"#FFE6D1","values":{"size":2.405,"tilt":9,"roll":-34,"height":0.33,"metal":0.42,"glow":0.34,"y":0.16}},
+    {"id":"sat","shape":"sphere","name":"Спутник","color":"#FAEEE6","values":{"size":0.259,"x":-0.999,"y":1.041,"z":0.481,"glow":0.22,"metal":0.58,"rough":0.2}},
+    {"id":"sat2","shape":"sphere","name":"Спутник II","color":"#A2DDFB","values":{"size":0.385,"x":0.947,"y":-0.758,"z":0.518,"glow":0.15,"metal":0.42}}
+  ],
+  "nodes": [
+    {"id":"cpu","op":"map","a":"cpu.load","low":0,"high":100,"target":""},
+    {"id":"heat","op":"smooth","a":"cpu","low":0.4,"high":1,"target":""},
+    {"id":"volume","op":"scale","a":"heat","low":0.8,"high":1.42,"target":"sun.height"},
+    {"id":"surface","op":"scale","a":"heat","low":0.6,"high":0.15,"target":"sun.rough"},
+    {"id":"pattern","op":"scale","a":"heat","low":1,"high":2.4,"target":"sun.tiling"},
+    {"id":"light","op":"scale","a":"heat","low":0.2,"high":2.7,"target":"world.rimPower"},
+    {"id":"cycle","op":"wave","a":"time","low":7,"high":0,"target":""},
+    {"id":"incline","op":"scale","a":"cycle","low":-44,"high":44,"target":"meridian.roll"}
+  ]
+}

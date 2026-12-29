@@ -21,11 +21,11 @@ internal static partial class StudioTools
             {
                 session, version = 1, revision = controller.SceneRevision,
                 shapes = Catalog.Shapes.Keys, properties = Catalog.Properties, signals = Catalog.Signals.Keys,
-                worldRanges = World.Ranges,
+                worldRanges = World.Ranges, operations = Patch.Operations,
                 scene = current == null ? null : new
                 {
-                    current.Version, current.Camera, current.World,
-                    objects = current.Objects.Select(p => new { p.Id, p.Shape, p.Color, p.Body, p.Parent, p.Values, p.Links, p.Tracks })
+                    current.Version, current.Camera, current.World, current.Nodes,
+                    objects = current.Objects.Select(p => new { p.Id, p.Shape, p.Color, p.Body, p.Parent, p.Values, p.Links, p.Tracks, p.Clip })
                 }
             });
         }
@@ -34,7 +34,13 @@ internal static partial class StudioTools
             return BridgeReply.Fail("conflict", "Read screen_get_3d and preview again.");
         try
         {
-            var next = JsonSerializer.Deserialize<Scene>(args.GetProperty("scene").GetString()!, Scene.Json);
+            var json = args.GetProperty("scene").GetString()!;
+            using var document=JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("objects",out var list) || list.ValueKind!=JsonValueKind.Array ||
+                list.EnumerateArray().Any(p=>p.ValueKind!=JsonValueKind.Object || p.TryGetProperty("geometry",out _) || p.TryGetProperty("texture",out _)))
+                return Invalid("Use existing asset IDs only.");
+            var next = JsonSerializer.Deserialize<Scene>(json, Scene.Json);
             if (next == null || next.Objects.Count is 0 or > Catalog.Limit) return Invalid("Expected 1..32 objects.");
             for (int i = 0; i < next.Objects.Count; i++)
             {
@@ -42,7 +48,7 @@ internal static partial class StudioTools
                 if (part == null || part.Geometry != null) return Invalid("Use existing mesh IDs or primitives.");
                 var original = current?.Objects.Find(x => x.Id == part.Id);
                 if (original != null)
-                    next.Objects[i] = part with { Name = original.Name, Geometry = part.Shape == "mesh" ? original.Geometry : null };
+                    next.Objects[i] = part with { Name = original.Name, Texture = original.Texture, Geometry = part.Shape == "mesh" ? original.Geometry : null };
             }
             next.Validate();
             bool preview = !args.TryGetProperty("preview", out var flag) || flag.GetBoolean();

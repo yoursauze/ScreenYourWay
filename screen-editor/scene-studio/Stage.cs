@@ -7,11 +7,14 @@ namespace JungleScreen.Scenes;
 
 internal sealed class Stage : Viewport3D
 {
-    private readonly Dictionary<string, GeometryModel3D> models = new();
+    private readonly List<(Drawable Item, GeometryModel3D Model)> models = [];
+    private readonly PointLight fill = new(), rim = new();
     private readonly Dynamics dynamics = new();
     private readonly PointLight key = new();
     private MeshGeometry3D? water;
     private readonly GeometryModel3D sea = new();
+    internal double Value(string id,string key) => dynamics[id][key];
+    internal World Environment => dynamics.Environment;
     internal double Time => dynamics.Time;
     private readonly Model3DGroup world = new();
 
@@ -37,7 +40,7 @@ internal sealed class Stage : Viewport3D
     internal string? Pick(Point point)
     {
         if (VisualTreeHelper.HitTest(this, point) is not RayMeshGeometry3DHitTestResult hit) return null;
-        return models.FirstOrDefault(x => x.Value == hit.ModelHit).Key;
+        return models.FirstOrDefault(x => x.Model == hit.ModelHit).Item?.Part.Id;
     }
 
     internal void Build(Scene scene, bool reset = false)
@@ -47,6 +50,8 @@ internal sealed class Stage : Viewport3D
         models.Clear();
         world.Children.Add(new AmbientLight(Color.FromRgb(54, 60, 82)));
         world.Children.Add(key);
+        world.Children.Add(fill);
+        world.Children.Add(rim);
         key.QuadraticAttenuation = .01;
         key.ConstantAttenuation = .55;
         water = null;
@@ -62,23 +67,39 @@ internal sealed class Stage : Viewport3D
         }
         world.Children.Add(new DirectionalLight(Color.FromRgb(134, 139, 255), new(-4, 1, 2)));
         foreach (var p in scene.Objects)
+        foreach (var item in Drawable.Split(p))
         {
-            var color = (Color)ColorConverter.ConvertFromString(p.Color);
             var material = new MaterialGroup();
-            material.Children.Add(new DiffuseMaterial(new SolidColorBrush(color)));
-            material.Children.Add(new SpecularMaterial(new SolidColorBrush(Color.FromRgb(180, 214, 233)), 45));
-            material.Children.Add(new EmissiveMaterial(new SolidColorBrush(color)));
-            var model = new GeometryModel3D(p.Geometry?.Mesh() ?? Mesh.For(p.Shape), material);
+            material.Children.Add(new DiffuseMaterial(new SolidColorBrush()));
+            material.Children.Add(new SpecularMaterial(new SolidColorBrush(),45));
+            material.Children.Add(new EmissiveMaterial(new SolidColorBrush()));
+            if (item.Texture != null)
+            {
+                var brush = new ImageBrush(Picture.Decode(item.Texture)) { TileMode=TileMode.Tile,
+                    ViewportUnits=BrushMappingMode.RelativeToBoundingBox, Stretch=Stretch.Fill };
+                material.Children.Add(new DiffuseMaterial(brush));
+            }
+            var model = new GeometryModel3D(item.Geometry, material);
             if (p.Geometry != null) model.BackMaterial = material;
-            models.Add(p.Id, model);
+            models.Add((item,model));
             world.Children.Add(model);
         }
     }
 
-    internal void Update(Scene scene, IReadOnlyDictionary<string, double?> sample, double elapsed = 0)
+    internal void Update(Scene scene, IReadOnlyDictionary<string, double?> sample, double elapsed = 0, bool playing = false)
     {
         var w = scene.World;
-        dynamics.Step(w, sample, elapsed);
+        dynamics.Step(w, sample, elapsed, playing);
+        w = dynamics.Environment;
+        Place(fill,new(w["fillX"],w["fillY"],w["fillZ"]),(float)w["fillPower"],.32f,.65f,1);
+        Place(rim,new(w["rimX"],w["rimY"],w["rimZ"]),(float)w["rimPower"],1,.48f,.16f);
+        static void Place(PointLight light,Point3D position,float power,float r,float g,float b)
+        {
+            light.Position=position;
+            light.Color=Color.FromScRgb(1,r*power,g*power,b*power);
+            light.QuadraticAttenuation=.045;
+            light.ConstantAttenuation=.6;
+        }
         key.Position = new(w["lightX"], w["lightY"], w["lightZ"]);
         float intensity = (float)w["power"];
         key.Color = Color.FromScRgb(1, intensity, intensity, intensity);
@@ -92,13 +113,36 @@ internal sealed class Stage : Viewport3D
             }
             water.Positions = points;
         }
-        foreach (var p in scene.Objects)
+        foreach (var (item,model) in models)
         {
-            var state = dynamics[p.Id];
-            var model = models[p.Id];
+            var state = dynamics[item.Part.Id];
+            if (item.Advance(state.ClipTime))
+            {
+                var collection = new Point3DCollection(item.Points.Length);
+                foreach (var pt in item.Points) collection.Add(new(pt.X,pt.Y,pt.Z));
+                item.Geometry.Positions = collection;
+            }
             if (model.Transform.Value != state.Matrix) model.Transform = new MatrixTransform3D(state.Matrix);
             var material = (MaterialGroup)model.Material;
-            ((EmissiveMaterial)material.Children[2]).Brush.Opacity = state.Glow;
+            var color = item.ColorOf(state);
+            var diffuse = (SolidColorBrush)((DiffuseMaterial)material.Children[0]).Brush;
+            diffuse.Color=color;
+            var specular=(SpecularMaterial)material.Children[1];
+            double metal=item.Factor(state,"metal",item.Surface?.Metal ?? 0);
+            ((SolidColorBrush)specular.Brush).Color=Color.FromRgb(180,214,233);
+            specular.SpecularPower = 2+145*Math.Pow(1-item.Factor(state,"rough",item.Surface?.Rough ?? .45f),2);
+            specular.Brush.Opacity = .4+.6*metal;
+            var emission=(SolidColorBrush)((EmissiveMaterial)material.Children[2]).Brush;
+            emission.Color=color;
+            emission.Opacity=state.Glow;
+            if (material.Children.Count>3)
+            {
+                var brush=(ImageBrush)((DiffuseMaterial)material.Children[3]).Brush;
+                double tile=1/state["tiling"];
+                brush.Viewport=new Rect(-state["u"]*tile,-state["v"]*tile,tile,tile);
+                brush.Opacity=state["mix"];
+                diffuse.Opacity=1-state["mix"];
+            }
         }
     }
 }
@@ -143,6 +187,7 @@ internal static class Mesh
                     var offset = n + axes[(i + 1) % 3] * u + axes[(i + 2) % 3] * v * sign;
                     mesh.Positions.Add(new Point3D() + offset * .5);
                     mesh.Normals.Add(n);
+                    mesh.TextureCoordinates.Add(new((u+1)*.5,(1-v)*.5));
                 }
                 Quad(start, start + 1, start + 2, start + 3);
             }
@@ -166,14 +211,15 @@ internal static class Mesh
                     nr = j is 2 or 3 ? 1 : 0;
                     ny = nr == 1 ? 0 : Math.Sign(y);
                 }
-                for (int i = 0; i < segments; i++)
+                for (int i = 0; i <= segments; i++)
                 {
                     var (s, c) = Math.SinCos(i * Math.Tau / segments);
                     mesh.Positions.Add(new(r*c, y, r*s));
                     mesh.Normals.Add(new(nr*c, ny, nr*s));
-                    if (j == 0 || (shape == "cylinder" && j is 2 or 4)) continue;
-                    int a = (j-1)*segments + i, b = (j-1)*segments + (i+1)%segments;
-                    Quad(a, a+segments, b+segments, b);
+                    mesh.TextureCoordinates.Add(new((double)i/segments,shape=="cylinder" ? .5-y : 1-t));
+                    if (i==segments || j == 0 || (shape == "cylinder" && j is 2 or 4)) continue;
+                    int a = (j-1)*(segments+1) + i, b = a+1;
+                    Quad(a, a+segments+1, b+segments+1, b);
                 }
             }
         }

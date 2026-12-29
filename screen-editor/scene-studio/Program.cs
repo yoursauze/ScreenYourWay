@@ -7,6 +7,7 @@ namespace JungleScreen.Scenes;
 
 internal static class Program
 {
+    internal static string Pulse => Path.Combine(AppContext.BaseDirectory, "Pulse.screenscene");
     internal static string Tide => Path.Combine(AppContext.BaseDirectory, "Tide.screenscene");
     internal static string Example => Path.Combine(AppContext.BaseDirectory, "Orbit.screenscene");
 
@@ -21,8 +22,10 @@ internal static class Program
                 || !double.IsFinite(value) || value < signal.Min || value > signal.Max || !sample.TryAdd(pair[0], value))
                 throw new ArgumentException("Ожидается уникальный сигнал из каталога, например cpu.load=50");
         }
-        return scene.Objects.ToDictionary(p => p.Id, p => Catalog.Properties.Keys.ToDictionary(
-            key => key, key => p.Evaluate(key, sample)));
+        var dynamics = new Dynamics();
+        dynamics.Reset(scene);
+        dynamics.Step(scene.World, sample, 0);
+        return scene.Objects.ToDictionary(p => p.Id, p => dynamics[p.Id].Current);
     }
 
     [STAThread]
@@ -35,7 +38,7 @@ internal static class Program
                 case ["--catalog"]:
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
-                        Catalog.Version, Catalog.Limit, Catalog.Shapes, Catalog.Properties, Catalog.Signals, world = World.Ranges,
+                        Catalog.Version, Catalog.Limit, Catalog.Shapes, Catalog.Properties, Catalog.Signals, world = World.Ranges, operations = Patch.Operations,
                         import = new { shape = "mesh", format = "GLB", vertices = 40000, triangles = 40000 }
                     }, Scene.Json));
                     return 0;
@@ -44,7 +47,8 @@ internal static class Program
                     Console.WriteLine($"OK v{scene.Version}, objects={scene.Objects.Count}");
                     return 0;
                 case ["--import-glb", var model, var output]:
-                    var part = new Part("mesh-1", "mesh", "Модель", "#78AFFF") { Geometry = Glb.Read(model) };
+                    var geometry = Glb.Read(model);
+                    var part = new Part("mesh-1", "mesh", "Модель", geometry.Asset == null ? "#78AFFF" : "#FFFFFF") { Geometry = geometry };
                     new Scene(Catalog.Version, [part]).Save(output, overwrite: false);
                     return 0;
                 case ["--evaluate", var path, .. var inputs]:

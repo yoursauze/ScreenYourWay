@@ -10,6 +10,13 @@ internal static class ModelWriter
     internal static void Write(Part part, string path)
     {
         if (!path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Нужно расширение .glb");
+        if (part.Geometry?.Asset is { } original)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try { File.WriteAllBytes(temp,original.Bytes); File.Move(temp,path,true); }
+            finally { File.Delete(temp); }
+            return;
+        }
         var mesh = part.Geometry?.Mesh() ?? Mesh.For(part.Shape);
         var points = mesh.Positions;
         int v = points.Count * 12, f = mesh.TriangleIndices.Count * 4;

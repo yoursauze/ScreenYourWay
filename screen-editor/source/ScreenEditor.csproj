@@ -12,7 +12,7 @@
     <SelfContained>true</SelfContained>
     <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">10.0.16</RuntimeFrameworkVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.2.0-preview.1</Version>
+    <Version>0.2.0-preview.2</Version>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <AssemblyName>ScreenEditor</AssemblyName>
@@ -28,8 +28,9 @@
     <Page Include="../scene-studio/StudioWindow.xaml" Link="StudioWindow.xaml"/>
     <Content Include="../scene-studio/*.screenscene" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="../../docs/SCENE-STUDIO.md;../../docs/SCENE-CONTRACT.md" Link="docs/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
-    <Compile Include="../qa/SceneStudio/Checks.cs" Condition="'$(StudioCheck)'=='true'"/>
+    <Compile Include="../qa/SceneStudio/*.cs" Condition="'$(StudioCheck)'=='true'"/>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <PackageReference Include="SharpGLTF.Core" Version="1.0.7" />
     <PackageReference Include="Raylib-cs" Version="8.1.0" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
     <Compile Include="../qa/Studio/StudioCheck.cs" Condition="'$(StudioCheck)'=='true'" Link="StudioCheck.cs" />

@@ -8,11 +8,13 @@ using GpuMesh = Raylib_cs.Mesh;
 namespace JungleScreen;
 
 // Reuse the hidden context, depth buffer and RGBA readback convention of the panel renderer.
-internal sealed class GpuScene : IDisposable
+internal sealed partial class GpuScene : IDisposable
 {
     private const string Vertex = """
         #version 330
         in vec3 vertexPosition;
+        in vec2 vertexTexCoord;
+        out vec2 tex;
         in vec3 vertexNormal;
         uniform vec4 rowX, rowY, rowZ;
         uniform vec3 eye;
@@ -23,6 +25,7 @@ internal sealed class GpuScene : IDisposable
             return ocean.x + ocean.y*(.32*sin(2.4*x+1.1*z-2.*t)+.17*sin(3.3*z-x+2.5*t)+.07*sin(6.*x+4.*z-4.*t));
         }
         void main() {
+            tex=vertexTexCoord;
             mat3 basis = transpose(mat3(rowX.xyz, rowY.xyz, rowZ.xyz));
             vec3 p = basis * vertexPosition + vec3(rowX.w, rowY.w, rowZ.w);
             if (ocean.w > .5) p.y=surface(p.xz);
@@ -37,10 +40,25 @@ internal sealed class GpuScene : IDisposable
     private const string Fragment = """
         #version 330
         in vec3 normal, position;
-        uniform vec4 lamp, ocean;
+        in vec2 tex;
+        uniform vec4 lamp, ocean, fillLight, edgeLight, uv, pbr, emission, mapFlags;
+        uniform sampler2D baseMap, packedMap, normalMap, emissionMap;
         uniform vec3 eye;
         uniform vec4 paint;
         out vec4 finalColor;
+        vec3 illuminate(vec4 source, vec3 tint, vec3 n, vec3 base, float metal, float rough) {
+            vec3 d=source.xyz-position;
+            vec3 l=d/max(.0001,length(d));
+            vec3 h=normalize(l+eye+vec3(1e-6));
+            float nl=max(dot(n,l),0.), nv=max(dot(n,eye),.001);
+            float a2=pow(max(rough,.09),4.);
+            float k=(rough+1.)*(rough+1.)*.125;
+            float D=a2/(3.141593*pow(max(dot(n,h),0.)*max(dot(n,h),0.)*(a2-1.)+1.,2.));
+            vec3 f0=mix(vec3(.04),base,metal);
+            vec3 F=f0+(1.-f0)*pow(1.-clamp(dot(h,eye),0.,1.),5.);
+            vec3 spec=D*F/max(4.*(nl*(1.-k)+k)*(nv*(1.-k)+k),.001);
+            return tint*source.w*nl*((1.-F)*base*(1.-metal)+spec)/(.55+.02*dot(d,d));
+        }
         void main() {
             vec3 n = normalize(normal);
             if (dot(n,eye) < 0.) n = -n;
@@ -67,13 +85,37 @@ internal sealed class GpuScene : IDisposable
                 rgb=mix(rgb,vec3(.8,1.,1.),crest*(.55+.18*fleck));
                 rgb=mix(rgb,vec3(.09,.14,.21),smoothstep(3.,10.,-dot(position,eye)));
             }
+            else {
+                vec2 st=tex*uv.x+uv.yz;
+                vec4 albedo=mapFlags.x>.5 ? texture(baseMap,st) : vec4(1.);
+                if (albedo.a*pbr.z<.4) discard;
+                vec3 base=paint.rgb*mix(vec3(1.),albedo.rgb,uv.w);
+                vec3 mr=mapFlags.y>.5 ? texture(packedMap,st).rgb : vec3(1.);
+                float metal=pbr.x*mr.b, rough=clamp(pbr.y*mr.g,.04,1.);
+                if (mapFlags.z>.5) {
+                    vec3 a=dFdx(position), b=dFdy(position);
+                    vec2 u=dFdx(st), v=dFdy(st);
+                    float det=u.x*v.y-v.x*u.y;
+                    if(abs(det)>1e-10) {
+                        vec3 T=normalize((a*v.y-b*u.y)/det);
+                        vec3 B=normalize((b*u.x-a*v.x)/det);
+                        n=normalize(mat3(T,B,n)*(texture(normalMap,st).xyz*2.-1.));
+                    }
+                }
+                vec3 glow=emission.rgb*(mapFlags.w>.5 ? texture(emissionMap,st).rgb : vec3(1.));
+                rgb=base*(vec3(.21,.23,.29)+paint.a)+glow;
+                rgb+=illuminate(lamp,vec3(1.),n,base,metal,rough);
+                rgb+=illuminate(fillLight,vec3(.32,.65,1.),n,base,metal,rough);
+                rgb+=illuminate(edgeLight,vec3(1.,.48,.16),n,base,metal,rough);
+                rgb+=mix(vec3(.15,.16,.28),base,metal)*pow(1.-max(0.,dot(n,eye)),3.);
+            }
             finalColor=vec4(rgb,1.);
         }
         """;
 
-    private readonly List<(Part Part, GpuMesh Mesh, Vector3 Tint)> objects = [];
+
     private readonly Dynamics simulation = new();
-    private readonly World world;
+    private readonly World sourceWorld;
     private readonly int ocean;
     private readonly GpuMesh water;
     private readonly RenderTexture2D target;
@@ -84,7 +126,7 @@ internal sealed class GpuScene : IDisposable
 
     internal GpuScene(Scene scene)
     {
-        world = scene.World;
+        sourceWorld = scene.World;
         simulation.Reset(scene);
         try
         {
@@ -98,16 +140,13 @@ internal sealed class GpuScene : IDisposable
             rowZ = Uniform("rowZ");
             paint = Uniform("paint");
             ocean = Uniform("ocean");
-            Set(Uniform("lamp"), new((float)world["lightX"], (float)world["lightY"], (float)world["lightZ"], (float)world["power"]));
-            if (world.Ocean) water = Upload(Ocean.Grid(160, 128));
+            InitMaps();
+            if (sourceWorld.Ocean) water = Upload(Ocean.Grid(160, 128));
             var (sin, cos) = MathF.SinCos((float)scene.Camera * MathF.PI / 180);
             Raylib.SetShaderValue(shader, Uniform("eye"), Vector3.Normalize(new(sin, .32f, cos)), ShaderUniformDataType.Vec3);
             foreach (var part in scene.Objects)
-            {
-                var rgb = Convert.FromHexString(part.Color.AsSpan(1));
-                var mesh = part.Geometry?.Mesh() ?? Scenes.Mesh.For(part.Shape);
-                objects.Add((part, Upload(mesh), new Vector3(rgb[0],rgb[1],rgb[2]) / 255f));
-            }
+            foreach (var item in Drawable.Split(part))
+                objects.Add((item, Upload(item.Geometry,item.Animated)));
         }
         catch { Dispose(); throw; }
     }
@@ -118,13 +157,20 @@ internal sealed class GpuScene : IDisposable
         return location >= 0 ? location : throw new InvalidOperationException(name);
     }
 
-    private static GpuMesh Upload(MeshGeometry3D source)
+    private static GpuMesh Upload(MeshGeometry3D source, bool animated=false)
     {
         var mesh = new GpuMesh(source.Positions.Count, source.TriangleIndices.Count / 3);
         try
         {
             mesh.AllocVertices();
             mesh.AllocNormals();
+            mesh.AllocTexCoords();
+            var coords=mesh.TexCoordsAs<Vector2>();
+            for(int i=0;i<mesh.VertexCount;i++)
+            {
+                var uv=source.TextureCoordinates.Count==0 ? default : source.TextureCoordinates[i];
+                coords[i]=new Vector2((float)uv.X,(float)uv.Y);
+            }
             mesh.AllocIndices();
             var pos = mesh.VerticesAs<Vector3>();
             var normals = mesh.NormalsAs<Vector3>();
@@ -155,7 +201,7 @@ internal sealed class GpuScene : IDisposable
                 for (int i = 0; i < source.Positions.Count; i++)
                     normals[i] = normals[i].LengthSquared() > 1e-18f ? Vector3.Normalize(normals[i]) : Vector3.UnitY;
             }
-            Raylib.UploadMesh(ref mesh, false);
+            Raylib.UploadMesh(ref mesh, animated);
             return mesh;
         }
         catch { Raylib.UnloadMesh(mesh); throw; }
@@ -174,7 +220,11 @@ internal sealed class GpuScene : IDisposable
             Rlgl.DrawRenderBatchActive();
             Rlgl.EnableDepthTest();
             Rlgl.DisableBackfaceCulling();
-            simulation.Step(world, sample, elapsed);
+            simulation.Step(sourceWorld, sample, elapsed);
+            var world=simulation.Environment;
+            Set(keyLight, new((float)world["lightX"],(float)world["lightY"],(float)world["lightZ"],(float)world["power"]));
+            Set(fillLight, new((float)world["fillX"],(float)world["fillY"],(float)world["fillZ"],(float)world["fillPower"]));
+            Set(edgeLight, new((float)world["rimX"],(float)world["rimY"],(float)world["rimZ"],(float)world["rimPower"]));
             if (world.Ocean)
             {
                 Set(rowX, new(1,0,0,0));
@@ -185,16 +235,7 @@ internal sealed class GpuScene : IDisposable
                 Raylib.DrawMesh(water, material, Matrix4x4.Identity);
             }
             Set(ocean, Vector4.Zero);
-            for (int i = 0; i < objects.Count; i++)
-            {
-                var (part, mesh, tint) = objects[i];
-                var m = simulation[part.Id].Matrix;
-                Set(rowX, new((float)m.M11,(float)m.M21,(float)m.M31,(float)m.OffsetX));
-                Set(rowY, new((float)m.M12,(float)m.M22,(float)m.M32,(float)m.OffsetY));
-                Set(rowZ, new((float)m.M13,(float)m.M23,(float)m.M33,(float)m.OffsetZ));
-                Set(paint, new(tint, (float)simulation[part.Id].Glow));
-                Raylib.DrawMesh(mesh, material, Matrix4x4.Identity);
-            }
+            foreach (var (item,mesh) in objects) DrawObject(item,mesh,material);
             Rlgl.DisableDepthTest();
             for (int i = 0; i < 420 * world["fall"]; i++)
             {
@@ -224,7 +265,13 @@ internal sealed class GpuScene : IDisposable
         disposed = true;
         if (water.VertexCount > 0) Raylib.UnloadMesh(water);
         foreach (var item in objects) Raylib.UnloadMesh(item.Mesh);
-        if (original.Maps != null) Raylib.UnloadMaterial(original);
+        if (original.Maps != null)
+        {
+            foreach (var slot in new[]{MaterialMapIndex.Albedo, MaterialMapIndex.Metalness, MaterialMapIndex.Normal, MaterialMapIndex.Emission})
+                original.Maps[(int)slot].Texture = default;
+            Raylib.UnloadMaterial(original);
+        }
+        foreach(var map in maps.Values) Raylib.UnloadTexture(map);
         if (shader.Id != 0 && shader.Id != Rlgl.GetShaderIdDefault()) Raylib.UnloadShader(shader);
         if (target.Id != 0) Raylib.UnloadRenderTexture(target);
     }

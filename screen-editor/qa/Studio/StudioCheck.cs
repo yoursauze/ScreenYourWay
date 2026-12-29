@@ -946,12 +946,13 @@ internal static partial class StudioCheck
         JsonElement Draft(bool preview) => Tool("screen_draft_3d", new
         {
             session = state3d.GetProperty("session").GetString(), version = 1, expectedRevision = rev, preview,
-            scene = JsonSerializer.Serialize(new { version = 1, objects = new[] { new { id="a", shape="box", name="A", color="#ACBBFF" } } })
+            scene = JsonSerializer.Serialize(new { version = 1, objects = new[] { new { id="a", shape="box", name="A", color="#ACBBFF" } },
+                nodes = new[] { new {id="input",op="map",a="cpu.load",high=100,target="a.metal"} } })
         });
         Check(!Draft(true).GetProperty("data").GetProperty("staged").GetBoolean() && controller.AssistantDraft == null,
             "3D MCP · проверка без записи");
         Check(Draft(false).GetProperty("data").GetProperty("staged").GetBoolean() && controller.AssistantDraft != null &&
-            controller.Custom == null, "3D MCP · черновик не применяется к экрану");
+            controller.AssistantDraft.Nodes.Single().Target=="a.metal" && controller.Custom == null, "3D MCP · черновик не применяется к экрану");
         Check(!Draft(false).GetProperty("ok").GetBoolean(), "3D MCP · устаревшая ревизия отклонена");
         var bad = Tool("screen_draft_3d", new
         {
@@ -960,6 +961,13 @@ internal static partial class StudioCheck
         });
         Check(!bad.GetProperty("ok").GetBoolean() && controller.AssistantDraft?.Objects[0].Parent == null &&
             controller.SceneRevision == rev + 1, "3D MCP · циклический проект не заменяет черновик");
+        var payload = Tool("screen_draft_3d", new
+        {
+            session = state3d.GetProperty("session").GetString(), version = 1, expectedRevision = rev + 1, preview = false,
+            scene = JsonSerializer.Serialize(new { version = 1, objects = new[] { new { id="a", shape="box", name="A", color="#ACBBFF",texture="" } } })
+        });
+        Check(!payload.GetProperty("ok").GetBoolean() && controller.SceneRevision==rev+1,
+            "3D MCP · бинарные ресурсы отклонены до декодирования");
         long oldRevision = controller.Document.Revision;
         string session = state.GetProperty("session").GetString()!;
         Check(state.GetProperty("revision").GetInt64() == oldRevision, "MCP · контроллер доступен по локальному каналу");
@@ -1202,6 +1210,18 @@ internal static partial class StudioCheck
                     RotateFlipType.RotateNoneFlipNone, 30, 60000, 78), 0, [], (_,_,_) => { }, centered:true);
                 var center = square.GetPixel(240,240);
                 Check(center.R > 150 && center.R > center.B, "3D · центр маяка сохранён при квадратной обрезке");
+            }
+            controller.SetCustom(new(Scenes.Checks.RigScene(null), false, true, true));
+            using (var skinStart = WaitFrame(controller))
+            {
+                skinStart.Save(Path.Combine(dir,"skin-a.png"),ImageFormat.Png);
+                using var skinEnd = WaitFrame(controller,14);
+                skinEnd.Save(Path.Combine(dir,"skin-b.png"),ImageFormat.Png);
+                int changed = 0;
+                for (int x=345; x<600; x+=2)
+                for (int y=130; y<325; y+=2)
+                    if (Math.Abs(skinStart.GetPixel(x,y).R-skinEnd.GetPixel(x,y).R)>15) changed++;
+                Check(changed>200 && !controller.CustomFailed,"3D · деформация GLB меняет кадр OpenGL");
             }
             controller.SetCustom(null);
             Capture(controller, dir, "water-restored");

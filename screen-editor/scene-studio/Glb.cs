@@ -7,8 +7,10 @@ using System.Windows.Media.Media3D;
 
 namespace JungleScreen.Scenes;
 
+[System.Text.Json.Serialization.JsonConverter(typeof(GeometryConverter))]
 internal sealed record GeometryData(float[] Positions, int[] Indices)
 {
+    internal GlbAsset? Asset { get; init; }
     internal static void CheckBudget(int vertices, int faces)
     {
         if (vertices > 40000 || faces > 40000)
@@ -35,19 +37,28 @@ internal sealed record GeometryData(float[] Positions, int[] Indices)
     }
 }
 
-// Read only static triangle geometry. No URI resolution, file references or texture decoding.
+// Bare meshes use the original static reader. GLB with materials or animation uses GlbAsset.
 internal sealed class Glb(JsonElement root, byte[] data)
 {
     private readonly List<Vector3> points = [];
     private readonly List<int> indices = [];
     private readonly HashSet<int> visited = [];
     private static InvalidDataException Unsupported() => new(
-        "Нужен GLB 2.0 со встроенной статической геометрией без сжатия, скелета и анимации.");
+        "Нужен GLB 2.0 с треугольниками и встроенными ресурсами без сжатия.");
 
     internal static GeometryData Read(string path)
     {
         using var file = File.OpenRead(path);
         if (file.Length is < 28 or > 33554432) throw new InvalidDataException("Ожидается GLB до 32 МиБ.");
+        var bytes = new byte[file.Length];
+        file.ReadExactly(bytes);
+        return Parse(bytes);
+    }
+
+    internal static GeometryData Parse(byte[] bytes)
+    {
+        if (bytes.Length is < 28 or > 33554432) throw Unsupported();
+        using var file = new MemoryStream(bytes, false);
         using var input = new BinaryReader(file);
         if (input.ReadUInt32() != 0x46546C67 || input.ReadUInt32() != 2 || input.ReadUInt32() != file.Length)
             throw Unsupported();
@@ -60,9 +71,28 @@ internal sealed class Glb(JsonElement root, byte[] data)
         using var doc = JsonDocument.Parse(Chunk(0x4E4F534A), new() { MaxDepth = 32, AllowDuplicateProperties = false });
         var bin = Chunk(0x004E4942);
         if (file.Position != file.Length) throw Unsupported();
-        try { return new Glb(doc.RootElement, bin).Convert(); }
-        catch (Exception e) when (e is KeyNotFoundException or IndexOutOfRangeException or ArgumentException
-            or InvalidOperationException or FormatException or OverflowException) { throw Unsupported(); }
+        try
+        {
+            var root = doc.RootElement;
+            static void NoExternalReferences(JsonElement element)
+            {
+                if (element.ValueKind == JsonValueKind.Array)
+                    foreach (var value in element.EnumerateArray()) NoExternalReferences(value);
+                if (element.ValueKind == JsonValueKind.Object)
+                    foreach (var property in element.EnumerateObject())
+                    {
+                        if (property.NameEquals("uri")) throw Unsupported();
+                        NoExternalReferences(property.Value);
+                    }
+            }
+            NoExternalReferences(root);
+            if (new[] { "animations","skins","materials","images","textures" }.Any(k => root.TryGetProperty(k,out _)))
+                return GlbAsset.Load(bytes,root);
+            return new Glb(root, bin).Convert();
+        }
+        catch (Exception ex) when (ex is not (InvalidDataException or OutOfMemoryException))
+        { throw new InvalidDataException("Проверьте структуру GLB и встроенные ресурсы.",ex); }
+
     }
 
     private GeometryData Convert()

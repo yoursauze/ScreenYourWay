@@ -29,6 +29,7 @@
                     <Button Content="Импорт GLB" Click="ImportModel"/>
                     <Button Content="Новая" Click="NewScene"/>
                     <Button Content="Орбита" Click="ExampleScene"/><Button Content="Маяк" Click="TideScene"/>
+                    <Button Content="Пульс" Click="PulseScene" ToolTip="Нагрузка CPU управляет материалом, светом и объёмом. Откройте «Узлы»."/>
                     <Button Content="Открыть" Click="OpenScene"/>
                     <Button Content="Сохранить как…" Click="SaveScene" Style="{StaticResource SolidButton}" Margin="8,0,0,0"/>
                 </StackPanel>
@@ -106,6 +107,17 @@
                         <Button Content="Заменить GLB" Click="ReplaceModel" Padding="3,6"/>
                         <Button Content="Экспорт GLB" Click="ExportModel" Padding="3,6"/>
                     </UniformGrid>
+                    <Expander Header="Материал и анимация GLB" x:Name="MaterialPanel" Foreground="{StaticResource Accent}" Margin="0,10">
+                        <StackPanel>
+                            <UniformGrid Columns="2">
+                                <Button Click="LoadTexture" Content="Текстура…"/>
+                                <Button Click="ResetTexture" Content="Исходная"/>
+                            </UniformGrid>
+                            <TextBlock x:Name="TextureInfo" Style="{StaticResource Hint}"/>
+                            <ComboBox x:Name="Clips" SelectionChanged="ClipChanged" AutomationProperties.Name="Анимация GLB"/>
+                            <StackPanel x:Name="MaterialSliders"/>
+                        </StackPanel>
+                    </Expander>
                     <TextBlock Text="Базовые значения" FontWeight="SemiBold" Margin="0,10,0,4"/>
                     <TextBlock Style="{StaticResource Hint}" Text="Фиолетовые числа задаёт датчик или цикл. Нажмите на число для настройки связи." Margin="0,0,0,6"/>
                     <StackPanel x:Name="Controls"/>
@@ -163,6 +175,7 @@
             <DockPanel x:Name="Tools" DockPanel.Dock="Top" Margin="14">
                 <Button Content="Показать · F11" DockPanel.Dock="Right" Background="{StaticResource Raised}" Click="Preview"/>
                 <Button x:Name="Assistant" Content="Черновик ИИ" DockPanel.Dock="Right" Click="LoadDraft" Visibility="Collapsed"/>
+                <Button Content="Узлы" DockPanel.Dock="Right" Click="OpenNodes" Foreground="{StaticResource Accent}"/>
                 <TextBlock x:Name="State" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
             </DockPanel>
             <Grid x:Name="Canvas3D" ClipToBounds="True">

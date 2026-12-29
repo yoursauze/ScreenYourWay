@@ -39,6 +39,19 @@ internal static class Catalog
         ["turn"] = new("Поворот Y, °", -180, 180, 0, 1),
         ["roll"] = new("Поворот Z, °", -180, 180, 0, 1),
         ["spin"] = new("Вращение, °/с", -180, 180, 0, 1),
+        ["width"] = new("Ширина ×", .1, 3, 1, .05),
+        ["depth"] = new("Глубина ×", .1, 3, 1, .05),
+        ["red"] = new("Красный ×", 0, 2, 1, .01),
+        ["green"] = new("Зелёный ×", 0, 2, 1, .01),
+        ["blue"] = new("Синий ×", 0, 2, 1, .01),
+        ["metal"] = new("Металл", 0, 1, 0, .01),
+        ["rough"] = new("Шероховатость", .04, 1, .45, .01),
+        ["tiling"] = new("Масштаб UV", .1, 12, 1, .05),
+        ["u"] = new("Сдвиг U", -4, 4, 0, .01),
+        ["v"] = new("Сдвиг V", -4, 4, 0, .01),
+        ["mix"] = new("Текстура", 0, 1, 1, .01),
+        ["speed"] = new("Темп клипа", 0, 4, 1, .05),
+        ["friction"] = new("Трение", 0, 1, .35, .01),
         ["mass"] = new("Масса", .1, 10, 1, .1),
         ["drag"] = new("Парусность", 0, 2, 1, .05),
         ["bounce"] = new("Отскок", 0, 1, .45, .05),
@@ -56,6 +69,8 @@ internal record Link(string Source, double Low, double High, double From, double
 
 internal record Part(string Id, string Shape, string Name, string Color)
 {
+    public int Clip { get; init; }
+    public byte[]? Texture { get; init; }
     public string Body { get; init; } = "fixed";
     public string? Parent { get; init; }
     public Dictionary<string, Track> Tracks { get; init; } = new();
@@ -64,7 +79,13 @@ internal record Part(string Id, string Shape, string Name, string Color)
     public Dictionary<string, double> Values { get; init; } = new();
     public Dictionary<string, Link> Links { get; init; } = new();
 
-    internal double Base(string key) => Values.GetValueOrDefault(key, Catalog.Properties[key].Default);
+    internal double Base(string key)
+    {
+        if (Values.TryGetValue(key,out var value)) return value;
+        if (key is "rough" or "metal" && Geometry?.Asset is { } asset)
+            return key == "rough" ? Math.Max(.04,asset.Surfaces[0].Rough) : asset.Surfaces[0].Metal;
+        return Catalog.Properties[key].Default;
+    }
     internal double Evaluate(string key, IReadOnlyDictionary<string, double?> sample)
     {
         double value = Base(key);
@@ -74,14 +95,16 @@ internal record Part(string Id, string Shape, string Name, string Color)
 
 internal record Scene(int Version, List<Part> Objects)
 {
+    public PatchNode[] Nodes { get; set; } = [];
     public World World { get; init; } = new();
     public double Camera { get; set; }
     internal Scene Snapshot() => new(Version, Objects.Select(p =>
-        p with { Values = new(p.Values), Links = new(p.Links), Tracks = new(p.Tracks) }).ToList()) { Camera = Camera, World = World.Copy() };
-    private const int MaxBytes = 8 * 1024 * 1024;
+        p with { Values = new(p.Values), Links = new(p.Links), Tracks = new(p.Tracks) }).ToList()) { Camera = Camera, World = World.Copy(), Nodes = Nodes.ToArray() };
+    private const int MaxBytes = 64 * 1024 * 1024;
     internal static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
+
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true,
         AllowDuplicateProperties = false, MaxDepth = 12
@@ -90,14 +113,17 @@ internal record Scene(int Version, List<Part> Objects)
     internal static Scene Read(string path)
     {
         using var file = File.OpenRead(path);
-        if (file.Length > MaxBytes) throw new InvalidDataException("Сцена больше 8 МиБ.");
+        if (file.Length > MaxBytes) throw new InvalidDataException("Сцена больше 64 МиБ.");
         using var reader = new StreamReader(file, new System.Text.UTF8Encoding(false, true));
         return Parse(reader.ReadToEnd());
     }
 
     internal static Scene Parse(string json)
     {
-        var scene = JsonSerializer.Deserialize<Scene>(json, Json) ?? throw new InvalidDataException("Нет сцены.");
+        // Per-document counters stop repeated compressed meshes before the whole scene is expanded.
+        var options = new JsonSerializerOptions(Json);
+        options.Converters.Insert(0,new GeometryConverter(canRead:true));
+        var scene = JsonSerializer.Deserialize<Scene>(json, options) ?? throw new InvalidDataException("Нет сцены.");
         scene.Validate();
         return scene;
     }
@@ -110,7 +136,7 @@ internal record Scene(int Version, List<Part> Objects)
         if (Version != Catalog.Version || Objects.Count > Catalog.Limit)
             throw new InvalidDataException("Нужна сцена версии 1, до 32 объектов.");
         var ids = new HashSet<string>();
-        int vertices = 0, triangles = 0;
+        int vertices = 0, triangles = 0, pixels = 0, bytes = 0;
         foreach (var p in Objects)
         {
             if (p is null || !Regex.IsMatch(p.Id, @"\A[a-zA-Z0-9_-]{1,48}\z") || !ids.Add(p.Id))
@@ -122,6 +148,20 @@ internal record Scene(int Version, List<Part> Objects)
                     throw new InvalidDataException("Проверьте период или снимите связь с датчиком.");
                 Check(key, track.To);
             }
+            if (p.Clip < 0 || p.Clip >= Math.Max(1, p.Geometry?.Asset?.Clips.Length ?? 0))
+                throw new InvalidDataException("Нет выбранного клипа.");
+            if (p.Texture != null)
+            {
+                pixels += Picture.Pixels(p.Texture);
+                bytes += p.Texture.Length;
+            }
+            if (p.Geometry?.Asset is { } asset)
+            {
+                pixels += asset.Pixels;
+                bytes += asset.Bytes.Length;
+            }
+            if (pixels > 16777216 || bytes > 32*1024*1024)
+                throw new InvalidDataException("Лимит сцены — 16 Мп текстур и 32 МиБ ресурсов.");
             if (p.Geometry != null)
             {
                 p.Geometry.Validate();
@@ -151,6 +191,7 @@ internal record Scene(int Version, List<Part> Objects)
             }
         }
         Dynamics.Order(this);
+        _ = new Patch(this);
     }
 
     internal void Save(string path, bool overwrite = true)
@@ -159,7 +200,7 @@ internal record Scene(int Version, List<Part> Objects)
             throw new InvalidDataException("Сохраните файл с расширением .screenscene.");
         Validate();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(this, Json);
-        if (bytes.Length > MaxBytes) throw new InvalidDataException("Сцена больше 8 МиБ.");
+        if (bytes.Length > MaxBytes) throw new InvalidDataException("Сцена больше 64 МиБ.");
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

@@ -33,7 +33,7 @@ internal partial class StudioWindow
 
         void Shift(string key, double offset)
         {
-            if (grabbed.Links.ContainsKey(key) || grabbed.Tracks.ContainsKey(key) || Math.Abs(offset) < 1e-10 && !moved) return;
+            if (scene.Nodes.Any(n=>n.Target==grabbed.Id+"."+key) || grabbed.Links.ContainsKey(key) || grabbed.Tracks.ContainsKey(key) || Math.Abs(offset) < 1e-10 && !moved) return;
             var spec = Catalog.Properties[key];
             double target = Math.Round(Math.Clamp(anchor.GetValueOrDefault(key, spec.Default) + offset, spec.Min, spec.Max), 3);
             if (target == grabbed.Base(key)) return;
@@ -184,6 +184,7 @@ internal partial class StudioWindow
     }
 
     private void Restart(object sender, RoutedEventArgs e) { View.Build(scene); Render(); }
+    private void PulseScene(object sender, RoutedEventArgs e) => Open(Program.Pulse);
     private void TideScene(object sender, RoutedEventArgs e) => Open(Program.Tide);
     private void LoadDraft(object sender, RoutedEventArgs e)
     {

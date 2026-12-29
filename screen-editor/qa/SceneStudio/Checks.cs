@@ -8,7 +8,7 @@ using System.Windows.Media.Imaging;
 
 namespace JungleScreen.Scenes;
 
-internal static class Checks
+internal static partial class Checks
 {
     internal static void Run(string dir)
     {
@@ -173,6 +173,7 @@ internal static class Checks
             ModelWriter.Write(fixedPart with {Shape=shape},model);
             Check(Glb.Read(model).Indices.Length == Mesh.For(shape).TriangleIndices.Count, "GLB round trip " + shape);
         }
+        GraphTests(dir);
         Console.WriteLine("OK SceneStudio");
     }
 

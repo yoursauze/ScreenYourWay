@@ -56,7 +56,7 @@ internal partial class StudioWindow : Window
         foreach (var (key, prop) in Catalog.Properties)
         {
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-            var title = new TextBlock { Text = prop.Title, Width = 102, VerticalAlignment = VerticalAlignment.Center };
+            var title = new TextBlock { Text = prop.Title, Width = 110, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = prop.Title, VerticalAlignment = VerticalAlignment.Center };
             var value = new TextBlock { Width = 54, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             value.Cursor = Cursors.Hand;
             value.MouseLeftButtonDown += (_, _) =>
@@ -86,7 +86,13 @@ internal partial class StudioWindow : Window
             row.Children.Add(title);
             row.Children.Add(value);
             row.Children.Add(slider);
-            (key is "mass" or "drag" or "bounce" ? Physics : Controls).Children.Add(row);
+            var group = key switch
+            {
+                "mass" or "drag" or "bounce" or "friction" => Physics,
+                "red" or "green" or "blue" or "metal" or "rough" or "tiling" or "u" or "v" or "mix" or "speed" => MaterialSliders,
+                _ => Controls
+            };
+            group.Children.Add(row);
         }
         foreach (string hex in new[] { "#38DAD0", "#78AFFF", "#AD99FF", "#F589C6", "#FFAE6B", "#EBF297", "#EBF0FF", "#47587A" })
         {
@@ -107,7 +113,7 @@ internal partial class StudioWindow : Window
             double dt = Math.Min(.1, clock.Elapsed.TotalSeconds);
             clock.Restart();
             View.Update(scene, sample, dt);
-            Rain.Draw(scene.World, View.Time);
+            Rain.Draw(View.Environment, View.Time);
         };
         Loaded += (_, _) => { timer.Start(); Render(); };
         StateChanged += (_, _) => Render();
@@ -124,7 +130,8 @@ internal partial class StudioWindow : Window
             // Shared meshes cost nothing per slider step, but replacements can retain large arrays.
             while (undo.Count > 1 && undo.SelectMany(x => x.Snapshot.Objects)
                 .Select(p => p.Geometry).OfType<GeometryData>().Distinct()
-                .Sum(g => g.Positions.Length + g.Indices.Length) > 4000000) undo.RemoveAt(0);
+                .Sum(g => (long)(g.Asset?.Bytes.Length ?? 0) + 4*(g.Positions.Length + g.Indices.Length) + 4L*(g.Asset?.Pixels ?? 0)) +
+                undo.SelectMany(x=>x.Snapshot.Objects).Select(p=>p.Texture).OfType<byte[]>().Distinct().Sum(b=>(long)b.Length + 4L*Picture.Pixels(b)) > 64*1024*1024) undo.RemoveAt(0);
         }
         redo.Clear();
         revision = ++nextRevision;
@@ -177,7 +184,7 @@ internal partial class StudioWindow : Window
     private void ReplaceModel(object sender, RoutedEventArgs e) => ReadModel(true);
     private async void ReadModel(bool replace)
     {
-        var dialog = new OpenFileDialog { Filter = "Статическая модель GLB (*.glb)|*.glb" };
+        var dialog = new OpenFileDialog { Filter = "Модель GLB (*.glb)|*.glb" };
         if (dialog.ShowDialog(this) != true) return;
         try
         {
@@ -186,7 +193,7 @@ internal partial class StudioWindow : Window
             if (!IsLoaded) return;
             if (replace && active != null)
             {
-                var next = active with { Shape = "mesh", Geometry = geometry };
+                var next = active with { Shape = "mesh", Geometry = geometry, Clip = 0 };
                 ValidateReplacement(next);
                 Replace(next);
                 Inspect();
@@ -204,7 +211,7 @@ internal partial class StudioWindow : Window
     {
         int n = 1;
         while (scene.Objects.Any(p => p.Id == $"mesh-{n}")) n++;
-        var model = new Part($"mesh-{n}", "mesh", $"Модель {n}", "#78AFFF") { Geometry = geometry };
+        var model = new Part($"mesh-{n}", "mesh", $"Модель {n}", geometry.Asset == null ? "#78AFFF" : "#FFFFFF") { Geometry = geometry };
         new Scene(scene.Version, [.. scene.Objects, model]).Validate();
         BeforeEdit();
         scene.Objects.Add(model);
@@ -286,6 +293,8 @@ internal partial class StudioWindow : Window
         if (active is null) return;
         BeforeEdit();
         int index = Parts.SelectedIndex;
+        scene.Nodes = scene.Nodes.Select(n => n.Target.StartsWith(active.Id+".",StringComparison.Ordinal)
+            ? n with { Target = "" } : n).ToArray();
         scene.Objects.RemoveAt(index);
         for (int i = 0; i < scene.Objects.Count; i++)
             if (scene.Objects[i].Parent == active.Id) scene.Objects[i] = scene.Objects[i] with { Parent = null };
@@ -316,6 +325,7 @@ internal partial class StudioWindow : Window
             PartTitle.Text = Catalog.Shapes.GetValueOrDefault(active.Shape, "Модель") + "  ·  " + active.Id;
             PartName.Text = active.Name;
             SyncPhysics();
+            SyncAppearance();
             foreach (var (key, slider) in sliders) slider.Value = active.Base(key);
             Target.SelectedValue = active.Links.Keys.FirstOrDefault() ?? "size";
             ShowLink();
@@ -410,7 +420,7 @@ internal partial class StudioWindow : Window
             var candidate = active with { Links = new(active.Links), Tracks = new(active.Tracks) };
             candidate.Tracks.Remove(key);
             candidate.Links[key] = new((string)Source.SelectedValue, Value(Low), Value(High), Value(From), Value(To));
-            new Scene(Catalog.Version, [candidate]).Validate();
+            ValidateReplacement(candidate);
             BeforeEdit();
             active.Tracks.Remove(key);
             active.Links[key] = candidate.Links[key];
@@ -467,10 +477,10 @@ internal partial class StudioWindow : Window
 
     private void Render()
     {
-        View.Update(scene, sample);
         bool animate = IsLoaded && WindowState != WindowState.Minimized && Motion.IsChecked == true &&
             Dynamics.Moving(scene, sample);
-        Rain.Draw(scene.World, View.Time);
+        View.Update(scene, sample, playing:animate);
+        Rain.Draw(View.Environment, View.Time);
         Assistant.Visibility = Draft?.Invoke() == null ? Visibility.Collapsed : Visibility.Visible;
         if (animate && !animation.IsEnabled) clock.Restart();
         animation.IsEnabled = animate;
@@ -484,12 +494,14 @@ internal partial class StudioWindow : Window
         if (active == null) return;
         foreach (var (key, number) in numbers)
         {
-            bool bound = active.Links.ContainsKey(key) || active.Tracks.ContainsKey(key);
-            number.Text = active.Evaluate(key, sample).ToString("0.##");
+            bool bound = active.Links.ContainsKey(key) || active.Tracks.ContainsKey(key) || scene.Nodes.Any(n=>n.Target==active.Id+"."+key);
+            number.Text = View.Value(active.Id,key).ToString("0.##");
             number.Foreground = (Brush)FindResource(bound ? "Accent" : "Ink");
             number.ToolTip = $"Базовое значение {active.Base(key)}. Настроить связь";
         }
-        Summary.Text = string.Join("", active.Tracks.Select(k => $"{Catalog.Properties[k.Key].Title} → {k.Value.To} за цикл {k.Value.Seconds} с\n")) + (active.Links.Count == 0 ? "Связей нет. Для обратной шкалы поменяйте местами значения справа."
+        Summary.Text = string.Join("",scene.Nodes.Where(n=>n.Target.StartsWith(active.Id+".",StringComparison.Ordinal))
+            .Select(n=>$"Узел {n.Id} → {Catalog.Properties[n.Target.Split('.')[1]].Title}\n"))
+            + string.Join("", active.Tracks.Select(k => $"{Catalog.Properties[k.Key].Title} → {k.Value.To} за цикл {k.Value.Seconds} с\n")) + (active.Links.Count == 0 ? "Прямых связей нет. Узлы имеют приоритет над датчиками и циклами."
             : string.Join("\n", active.Links.Select(x =>
                 $"{Catalog.Signals[x.Value.Source].Title} → {Catalog.Properties[x.Key].Title}")) +
                 "\nПри потере данных действуют базовые значения.");
@@ -530,6 +542,7 @@ internal partial class StudioWindow : Window
         try
         {
             if (string.Equals(dialog.FileName, Program.Example, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dialog.FileName, Program.Pulse, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(dialog.FileName, Program.Tide, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Сохраните сцену под другим именем, чтобы оставить пример.");
             scene.Save(dialog.FileName);
