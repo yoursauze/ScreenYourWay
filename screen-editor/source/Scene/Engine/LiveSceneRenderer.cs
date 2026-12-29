@@ -282,7 +282,7 @@ public sealed partial class LiveSceneRenderer : IDisposable
         }
     }
 
-    private static unsafe void ReadPixels(int width, int height, Span<byte> rgba)
+    internal static unsafe void ReadPixels(int width, int height, Span<byte> rgba)
     {
         // The first scanline is the top of the scene at GL y=0.
         fixed (byte* pixels = rgba)

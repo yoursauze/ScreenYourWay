@@ -112,6 +112,9 @@ internal static partial class StudioTools
     private static readonly Dictionary<string, Tool> Tools = new(StringComparer.Ordinal)
     {
         ["screen_capabilities"] = new("List available widgets, signals, layer keys and limits offline.", true, []),
+        ["screen_get_3d"] = new("Read applied 3D scene, catalog, session and independent 3D revision. Names and geometry omitted.", true, []),
+        ["screen_draft_3d"] = Edit("Stage a 3D draft only. Use session and revision from screen_get_3d. User opens and applies in Studio.",
+            new Field("scene", "string", Length: 20000, Help: "Compact JSON v1 {version:1,objects:[{id,shape,name,color,values,body,tracks,links}],world:{ocean,snow,values}}. Use existing mesh IDs. No geometry. Tracks: property -> {to,seconds}. Body: fixed/free/float.")),
         ["screen_get_state"] = new("Read session, schema, revision, modes and layout. User labels are hidden. Omit mode for both layouts.",
             true, [Mode with { Required = false }]),
         ["screen_set_mode"] = Edit("Select a mode or automatic switching, preserving both layouts.",

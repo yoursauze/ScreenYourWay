@@ -132,6 +132,7 @@
                                     <Border Width="1" Margin="4,0" Height="16" Background="#545762"/>
                                     <TextBlock x:Name="WidgetHint" Foreground="#ECEEF4" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Margin="12,0" Text="960 × 480"/>
                                     <Border Width="1" Margin="4,0" Height="16" Background="#545762"/>
+                                    <Button x:Name="Scene3D" Click="StudioClick" Content="3D" ToolTip="Собрать 3D-сцену или вернуть водоблок" Foreground="#C5B9FF" Padding="6,2"/>
                                     <Button x:Name="ScenarioButton" Click="ScenarioClick" AutomationProperties.Name="Сценарий" ToolTip="Связать данные CPU с элементом сцены" Foreground="#C5B9FF" Padding="8,2">
                                         <StackPanel Orientation="Horizontal">
                                             <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="19" Height="18" VerticalAlignment="Center" Data="M1,10 H5 L8,2 11,16 14,8 H18"/>

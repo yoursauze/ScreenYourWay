@@ -87,7 +87,7 @@ internal sealed partial class JungleSceneService
         }
         if (target.Server is { ReadyForFrame: false }) return;
         var image = AdaptiveCanvas.Compose(background, target.Profile, options.Rotation, selected.Widgets,
-            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game), target.Cache);
+            (canvas, tile, bounds) => DrawWidget(canvas, tile, bounds, reading, weather, music, game), target.Cache, Custom != null);
         FinishPanel(target, new(image, selected, epoch));
     }
 
@@ -183,15 +183,16 @@ internal static class AdaptiveCanvas
         private StudioWidget[]? previous;
         private UniversalLayout? layout;
         private Size lastSize;
-        private bool lastRound;
+        private bool lastRound, lastCentered;
 
-        internal UniversalLayout Get(Size size, bool round, StudioWidget[] widgets)
+        internal UniversalLayout Get(Size size, bool round, StudioWidget[] widgets, bool centered = false)
         {
             // Published documents replace the widget array on edits. Signal values
             // and animated pixels change every frame without moving the tiles.
-            if (layout == null || previous != widgets || size != lastSize || round != lastRound)
+            if (layout == null || previous != widgets || size != lastSize || round != lastRound || centered != lastCentered)
             {
-                layout = new UniversalLayout(size, round, widgets);
+                layout = new UniversalLayout(size, round, widgets, centered);
+                lastCentered = centered;
                 previous = widgets;
                 lastSize = size;
                 lastRound = round;
@@ -201,18 +202,18 @@ internal static class AdaptiveCanvas
     }
 
     internal static Bitmap Compose(Bitmap background, DisplayProfile profile, int globalRotation,
-        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw, LayoutCache? cache = null)
+        StudioWidget[] widgets, Action<Bitmap,StudioWidget,Rectangle> draw, LayoutCache? cache = null, bool centered = false)
     {
         // Windows already supplies an oriented, bounded output size. The USB
         // installation setting must not turn a monitor upside down.
         int angle = ((profile.Choice?.Rotation ?? 0) + (profile.Name == "Windows" ? 0 : globalRotation)) % 360;
         var size = profile.NativeSize;
         if (angle is 90 or 270) size = new Size(size.Height, size.Width);
-        var layout = cache?.Get(size, profile.IsRound, widgets) ?? new UniversalLayout(size, profile.IsRound, widgets);
+        var layout = cache?.Get(size, profile.IsRound, widgets, centered) ?? new UniversalLayout(size, profile.IsRound, widgets, centered);
         var image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
         try
         {
-            DrawBackground(image, background, layout);
+            DrawBackground(image, background, layout, centered);
             foreach (var (widget, bounds) in layout.Cards)
                 draw(image, widget, bounds);
 
@@ -236,17 +237,27 @@ internal static class AdaptiveCanvas
         catch { image.Dispose(); throw; }
     }
 
-    private static void DrawBackground(Bitmap image, Bitmap background, UniversalLayout layout)
+    private static void DrawBackground(Bitmap image, Bitmap background, UniversalLayout layout, bool centered)
     {
+        // Only the original water block has its focal point at x=696.
+        var src = layout.Source;
+        if (centered) src.X = (background.Width - src.Width) / 2;
         if (layout.Scene == new Rectangle(Point.Empty, image.Size) &&
-            SceneUpscale.TryDraw(image, background, layout.Source)) return;
+            SceneUpscale.TryDraw(image, background, src)) return;
         using var g = Graphics.FromImage(image);
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         using var edges = new ImageAttributes();
         edges.SetWrapMode(WrapMode.TileFlipXY);
         var area = new Rectangle(Point.Empty, image.Size);
-        if (layout.Scene != area)
+        if (centered && layout.Scene != area)
+        {
+            // No second, magnified copy of the user's model underneath the cards.
+            using var gradient = new LinearGradientBrush(area, Color.FromArgb(21,34,52),
+                Color.FromArgb(8,15,27), LinearGradientMode.Vertical);
+            g.FillRectangle(gradient, area);
+        }
+        else if (layout.Scene != area)
         {
             // Cover the long axis with the heat sink, keeping its aspect ratio.
             // At 480 x 1280 this is the original PM128 crop (42, 0, 180, 480).
@@ -258,7 +269,6 @@ internal static class AdaptiveCanvas
             g.FillRectangle(shade, area);
             g.ResetClip();
         }
-        var src = layout.Source;
         g.DrawImage(background, layout.Scene, src.X, src.Y, src.Width, src.Height, GraphicsUnit.Pixel, edges);
     }
 }

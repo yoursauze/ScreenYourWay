@@ -20,19 +20,25 @@ internal static class Program
         FileStream? profileLock = null;
         try
         {
+            if (args is ["--studio", .. var studioArgs]) return Scenes.Program.Main(studioArgs);
 #if STUDIO_CHECK
             if (args is ["--qa", var dir]) return StudioCheck.Run(dir);
             if (args is ["--measure", var mode, var duration] && int.TryParse(duration, out int seconds))
                 return StudioCheck.Measure(mode, seconds);
 #endif
             if (args is ["--mcp"]) return StudioBridge.RunStdio();
-            if (args is ["--capture", var file])
+            if (args is ["--capture", _] or ["--capture-scene", _, _])
             {
+                string file = args[^1];
+                var captureScene = args.Length == 3 ? Scenes.Scene.Read(args[1]) : null;
                 controller = new JungleController(new SceneOptions());
+                if (captureScene != null) controller.SetCustom(new(captureScene, false, false, true));
                 var timer = Stopwatch.StartNew();
                 while (timer.Elapsed < TimeSpan.FromSeconds(15))
                 {
-                    using var frame = controller.CopyLatest(0, out _);
+                    using var frame = controller.OutputFrame(0, out _);
+                    if (controller.SceneFailure != null || controller.CustomFailed)
+                        throw new InvalidOperationException("Сбой отрисовки кадра.", controller.SceneFailure);
                     if (frame != null)
                     {
                         using var codec = new PanelJpeg();
@@ -52,14 +58,22 @@ internal static class Program
             }
             bool allowMcp = args.Contains("--allow-mcp");
             var launch = args.Where(a => a != "--allow-mcp").ToArray();
+            Scenes.Scene? custom = null;
+            if (launch is ["--scene", var scenePath, .. var remaining])
+            {
+                custom = Scenes.Scene.Read(scenePath);
+                if (custom.Objects.Count == 0) throw new InvalidDataException("Пустая сцена.");
+                launch = remaining;
+            }
             bool scenario = launch is ["--scenario"];
             bool triggers = launch is ["--triggers"];
             bool demo = scenario || triggers || launch is ["--demo"];
             if (!demo && launch.Length != 0 && launch is not ["--live"])
-                throw new ArgumentException("ScreenEditor.exe [--demo | --scenario | --triggers | --live] [--allow-mcp] | --capture кадр.png | --mcp");
+                throw new ArgumentException("ScreenEditor.exe [--scene file.screenscene] [--demo | --scenario | --triggers | --live] [--allow-mcp] | --studio | --capture кадр.png | --mcp");
             if (!demo) profileLock = JungleController.OpenProfileLock();
             controller = new JungleController(demo ? new SceneOptions() : null);
             if (launch is ["--live"]) controller.ApplyOptions(controller.Options with { LiveCpu = true });
+            if (custom != null) controller.SetCustom(new(custom, false, SystemParameters.ClientAreaAnimation, demo));
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             var window = new AtlasWindow(controller, isolated: controller.IsDemo);
             if (scenario) window.StartScenarioExample();

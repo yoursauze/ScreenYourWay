@@ -40,5 +40,5 @@ public static class StudioMotion
 internal partial class AtlasWindow
 {
     private static void Reveal(FrameworkElement element) =>
-        StudioMotion.Fade(element, .68 * (double)element.GetAnimationBaseValue(OpacityProperty), 145);
+        StudioMotion.Fade(element, .68 * (double)element.GetAnimationBaseValue(UIElement.OpacityProperty), 145);
 }

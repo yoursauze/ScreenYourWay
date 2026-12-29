@@ -174,6 +174,7 @@ internal partial class AtlasWindow : Window
         long now = Environment.TickCount64;
         if (now < nextStatus) return;
         nextStatus = now + 250;
+        Scene3D.Content = controller.AssistantDraft != null ? "3D • ИИ" : controller.Custom == null ? "3D" : "3D ✓";
         if (controller.SceneFailure != null)
         {
             monitor?.Close();
@@ -192,6 +193,7 @@ internal partial class AtlasWindow : Window
     private void UpdateCaption()
     {
         string message = Environment.TickCount64 < feedbackUntil ? feedback :
+            controller.CustomFailed ? "Не удалось показать 3D-сцену. Восстановлен водоблок." :
             activeHover != null ? "Примерка · " + ByKey(activeHover).Name :
             paused ? "Просмотр приостановлен" :
             controller.SaveError != null ? "Не удалось сохранить настройки" :

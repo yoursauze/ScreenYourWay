@@ -8,6 +8,8 @@ internal static partial class StudioTools
     internal static BridgeReply Execute(JungleController controller, string session, string tool, JsonElement args)
     {
         if (tool == "screen_capabilities") return Capabilities();
+        if (tool is "screen_get_3d" or "screen_draft_3d")
+            return SceneTool(controller, session, args, tool == "screen_get_3d");
         var current = controller.Document;
         if (current.Version != 1 || StudioCatalog.Validate(current) != null)
             return BridgeReply.Fail("unsupported_document", "Open a valid v1 layout in the screen editor.");

@@ -937,10 +937,29 @@ internal static partial class StudioCheck
         Call("initialize", new { protocolVersion = "2025-11-25", capabilities = new {}, clientInfo = new { name = "test", version = "1" } });
         process.StandardInput.WriteLine("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
         var tools = Call("tools/list", new {}).GetProperty("tools");
-        Check(tools.GetArrayLength() == 17 && tools.EnumerateArray().All(t =>
+        Check(tools.GetArrayLength() == 19 && tools.EnumerateArray().All(t =>
             t.GetProperty("name").GetString()!.StartsWith("screen_", StringComparison.Ordinal)),
-            "MCP · все 17 инструментов доступны в stdio из EXE");
+            "MCP · все 19 инструментов доступны в stdio из EXE");
         var state = Tool("screen_get_state", new {}).GetProperty("data");
+        var state3d = Tool("screen_get_3d", new {}).GetProperty("data");
+        var rev = state3d.GetProperty("revision").GetInt64();
+        JsonElement Draft(bool preview) => Tool("screen_draft_3d", new
+        {
+            session = state3d.GetProperty("session").GetString(), version = 1, expectedRevision = rev, preview,
+            scene = JsonSerializer.Serialize(new { version = 1, objects = new[] { new { id="a", shape="box", name="A", color="#ACBBFF" } } })
+        });
+        Check(!Draft(true).GetProperty("data").GetProperty("staged").GetBoolean() && controller.AssistantDraft == null,
+            "3D MCP · проверка без записи");
+        Check(Draft(false).GetProperty("data").GetProperty("staged").GetBoolean() && controller.AssistantDraft != null &&
+            controller.Custom == null, "3D MCP · черновик не применяется к экрану");
+        Check(!Draft(false).GetProperty("ok").GetBoolean(), "3D MCP · устаревшая ревизия отклонена");
+        var bad = Tool("screen_draft_3d", new
+        {
+            session = state3d.GetProperty("session").GetString(), version = 1, expectedRevision = rev + 1, preview = false,
+            scene = JsonSerializer.Serialize(new { version = 1, objects = new[] { new { id="a", shape="box", name="A", color="#ACBBFF", parent="a" } } })
+        });
+        Check(!bad.GetProperty("ok").GetBoolean() && controller.AssistantDraft?.Objects[0].Parent == null &&
+            controller.SceneRevision == rev + 1, "3D MCP · циклический проект не заменяет черновик");
         long oldRevision = controller.Document.Revision;
         string session = state.GetProperty("session").GetString()!;
         Check(state.GetProperty("revision").GetInt64() == oldRevision, "MCP · контроллер доступен по локальному каналу");
@@ -1000,6 +1019,8 @@ internal static partial class StudioCheck
     internal static int Run(string dir)
     {
         Directory.CreateDirectory(dir);
+        if (Directory.EnumerateFileSystemEntries(dir).Any())
+            throw new IOException("Для проверки выберите пустой каталог результатов.");
         CheckDisplaySelection();
         CheckCougarPackets();
         CheckCougarTransport();
@@ -1129,6 +1150,62 @@ internal static partial class StudioCheck
                 controller.Options.Longitude == null, "Изоляция демо от датчиков и координат");
             Check(controller.ListUsbAsync().GetAwaiter().GetResult().Count == 0, "Демо не перечисляет USB");
             Capture(controller, dir, "work");
+            var selection = new SceneSelection(Scenes.Scene.Read(Scenes.Program.Example), true, true, false);
+            controller.SetCustom(selection);
+            Check(controller.Custom is { Hardware: false, Demo: true }, "3D · изоляция тестовых сигналов");
+            Capture(controller, dir, "studio3d");
+            using (var customFrame = WaitFrame(controller))
+            {
+                var middle = customFrame.GetPixel(480, 240);
+                Check(middle.G > middle.R && middle.B > middle.R, "3D · цвет ядра в выходном кадре");
+            }
+            var modelPath = Path.Combine(dir, "triangle.glb");
+            Scenes.Checks.WriteModel(modelPath, 2);
+            var imported = new Scenes.Part("test", "mesh", "Model", "#FF6130")
+            {
+                Geometry = Scenes.Glb.Read(modelPath), Values = new() { ["size"] = 2 }
+            };
+            controller.SetCustom(new(new(1, [imported]), false, false, true));
+            using (var importedFrame = WaitFrame(controller))
+            {
+                var middle = importedFrame.GetPixel(480, 240);
+                Check(middle.R > middle.B && middle.R > middle.G, "GLB · импортированный треугольник на выходе");
+                importedFrame.Save(Path.Combine(dir, "imported.png"), ImageFormat.Png);
+            }
+            controller.SetCustom(new(Scenes.Scene.Read(Scenes.Program.Tide), false, false, true));
+            using (var seaFrame = WaitFrame(controller))
+            {
+                seaFrame.Save(Path.Combine(dir, "lighthouse.png"), ImageFormat.Png);
+                foreach (var panel in new[] { InterstellarV4Device.Panel, Pm128Panel.Display, CougarDevice.Panel })
+                {
+                    var target = panel with { Choice = new DisplayChoice(new string('F',64)) };
+                    var composition = new UniversalLayout(panel.NativeSize, panel.IsRound, controller.Layout.Widgets, true);
+                    if (panel.NativeSize.Width != panel.NativeSize.Height)
+                        Check(composition.Cards.Count == controller.Layout.Widgets.Length &&
+                            composition.Cards.All(c => !c.Bounds.IntersectsWith(composition.Scene)),
+                            "3D · виджеты вне области модели " + panel.Name);
+                    Bitmap? ReadPanel()
+                    {
+                        var wait = Stopwatch.StartNew();
+                        while (wait.Elapsed < TimeSpan.FromSeconds(4))
+                        {
+                            if (controller.TakeLiveFrame(target, null) is Bitmap b) return b;
+                            Thread.Sleep(15);
+                        }
+                        return null;
+                    }
+                    using var frame = ReadPanel() ?? throw new TimeoutException(panel.Name);
+                    Check(frame.Size == panel.WireSize, "3D · габариты " + panel.Name);
+                    frame.Save(Path.Combine(dir, $"sea-{frame.Width}x{frame.Height}.png"), ImageFormat.Png);
+                }
+                using var square = AdaptiveCanvas.Compose(seaFrame, new("Square", null, new(480,480),
+                    RotateFlipType.RotateNoneFlipNone, 30, 60000, 78), 0, [], (_,_,_) => { }, centered:true);
+                var center = square.GetPixel(240,240);
+                Check(center.R > 150 && center.R > center.B, "3D · центр маяка сохранён при квадратной обрезке");
+            }
+            controller.SetCustom(null);
+            Capture(controller, dir, "water-restored");
+            Check(controller.Custom == null, "3D · возврат к водоблоку");
             Check(!controller.HasUsbSession && controller.Delivered == 0, "Физический вывод не запускался");
             CheckOutputs(controller, dir);
             CheckCougarSession(controller, dir);

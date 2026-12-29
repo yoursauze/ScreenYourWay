@@ -12,7 +12,7 @@ internal sealed class UniversalLayout
     internal RectangleF Source { get; }
     internal List<(StudioWidget Widget, Rectangle Bounds)> Cards { get; } = new(16);
 
-    internal UniversalLayout(Size size, bool round, StudioWidget[] widgets)
+    internal UniversalLayout(Size size, bool round, StudioWidget[] widgets, bool centered = false)
     {
         int w = size.Width, h = size.Height;
         var sorted = widgets.OrderBy(x => x.Y).ThenBy(x => x.X).ToArray();
@@ -21,6 +21,26 @@ internal sealed class UniversalLayout
         var others = hero == null ? sorted : sorted.Where(x => x != hero).ToArray();
         Scene = new Rectangle(Point.Empty, size);
         Source = Chamber;
+
+        // Keep 3D subjects clear of the widget stack on tall panels and long strips.
+        if (centered && !round && (h >= 1.5 * w || 3 * w > 8 * h))
+        {
+            if (h > w)
+            {
+                Scene = new Rectangle(0, 0, w, w);
+                Source = new RectangleF(240, 0, 480, 480);
+                int pad = w / 20;
+                Grid(sorted, new Rectangle(pad, w + pad, w - 2*pad, h - w - 2*pad));
+            }
+            else
+            {
+                Scene = new Rectangle(w - 2*h, 0, 2*h, h);
+                Source = new RectangleF(0, 0, 960, 480);
+                int pad = h / 20;
+                Grid(sorted, new Rectangle(pad, pad, w - 2*h - 2*pad, h - 2*pad));
+            }
+            return;
+        }
 
         if (round)
         {

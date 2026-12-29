@@ -1,0 +1,15 @@
+{
+ "version":1,
+ "world":{"ocean":true,"values":{"waves":0.55,"wind":0.52,"fall":0.12,"lightX":-2,"lightY":4,"power":1.1}},
+ "objects":[
+  {"id":"buoy","name":"Буй","shape":"sphere","color":"#F06740","body":"float","values":{"x":-2,"y":-1,"size":0.66,"drag":0.45}},
+  {"id":"cap","name":"Огонь буя","shape":"cylinder","parent":"buoy","color":"#FFDD95","values":{"y":0.36,"size":0.16,"height":1.4},"tracks":{"glow":{"to":1,"seconds":2}}},
+  {"id":"rock","name":"Скала","shape":"cylinder","color":"#273651","values":{"size":1.95,"height":0.42,"y":-1.08}},
+  {"id":"tower","name":"Маяк","shape":"cylinder","color":"#E4DCCE","values":{"size":0.71,"height":2.5,"y":0.12}},
+  {"id":"stripe","name":"Полоса","shape":"cylinder","color":"#EE492C","values":{"size":0.73,"height":0.52,"y":0.33}},
+  {"id":"deck","name":"Галерея","shape":"cylinder","color":"#384561","values":{"size":1.12,"height":0.11,"y":1.04}},
+  {"id":"lamp","name":"Фонарь","shape":"cylinder","color":"#FFB647","values":{"size":0.57,"height":0.8,"y":1.33,"glow":0.63},"links":{"glow":{"source":"cpu.load","low":0,"high":100,"from":0.32,"to":1}}},
+  {"id":"roof","name":"Крыша","shape":"cylinder","color":"#B53528","values":{"size":0.87,"height":0.19,"y":1.62}},
+  {"id":"tip","name":"Шпиль","shape":"cylinder","color":"#D7DFE3","values":{"size":0.11,"height":2.4,"y":1.82}}
+ ]
+}

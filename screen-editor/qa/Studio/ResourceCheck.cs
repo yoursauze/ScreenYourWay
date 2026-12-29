@@ -96,6 +96,8 @@ internal static partial class StudioCheck
 
     internal static int Measure(string mode, int seconds)
     {
+        bool custom = mode.StartsWith("3d-", StringComparison.Ordinal);
+        if (custom) mode = mode[3..];
         if (seconds is < 5 or > 600 ||
             mode is not ("paused" or "preview" or "monitor" or "stress" or "web" or "flow" or "v4" or "cougar" or "corsair" or "deck" or "deck-xl" or "pm128"))
             return 2;
@@ -108,6 +110,7 @@ internal static partial class StudioCheck
         try
         {
             if (!ready.WaitOne(TimeSpan.FromSeconds(15))) throw new TimeoutException("Scene startup");
+            if (custom) editor.SetCustom(new(Scenes.Scene.Read(Scenes.Program.Tide), false, true, true));
             var choice = new DisplayChoice(new string('F', 64));
             DisplayProfile? usb = mode switch
             {
@@ -181,7 +184,7 @@ internal static partial class StudioCheck
             const double mib = 1024 * 1024;
             Console.WriteLine("MEASURE " + JsonSerializer.Serialize(new
             {
-                mode, seconds = Math.Round(dt, 2), cpuPercent = Math.Round(100 * cores / Environment.ProcessorCount, 3),
+                mode, custom, seconds = Math.Round(dt, 2), cpuPercent = Math.Round(100 * cores / Environment.ProcessorCount, 3),
                 cpuMsPerSec = Math.Round(1000 * cores, 1), renderFps = Math.Round(frames / dt, 2),
                 outputPerSec = Math.Round(output / dt, 2), privateMiB = Math.Round(process.PrivateMemorySize64 / mib, 1),
                 privateDeltaMiB = Math.Round((process.PrivateMemorySize64 - initial) / mib, 1),
@@ -189,6 +192,7 @@ internal static partial class StudioCheck
                 allocKiBPerSec = Math.Round((GC.GetTotalAllocatedBytes(true) - bytes) / 1024.0 / dt, 1),
                 gen0 = GC.CollectionCount(0) - gen0, gen2 = GC.CollectionCount(2) - gen2, handles = process.HandleCount
             }));
+            if (custom && (editor.CustomFailed || editor.Custom == null)) return 1;
             return (mode == "paused" ? frames == 0 : output > 0) ? 0 : 1;
         }
         finally

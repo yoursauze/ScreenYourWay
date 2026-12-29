@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "id": "core", "shape": "sphere", "name": "Ядро", "color": "#38DAD0",
+      "values": {"size": 1.22, "glow": 0.26},
+      "links": {"size": {"source":"cpu.load", "low":0, "high":100, "from":1.1, "to":1.9}}
+    },
+    {
+      "id":"halo", "shape":"ring", "name":"Орбита ОЗУ", "color":"#AD99FF",
+      "values":{"size":2.65, "tilt":19, "roll":-24},
+      "links":{"tilt":{"source":"ram.load", "low":0, "high":100, "from":12, "to":70}}
+    },
+    {
+      "id":"rim", "shape":"ring", "name":"Внешнее кольцо", "color":"#6878EE",
+      "values":{"size":3.35, "tilt":18, "turn":-32, "roll":36, "glow":0.18},
+      "links":{"spin":{"source":"cpu.load", "low":0, "high":100, "from":6, "to":65}}
+    },
+    {
+      "id":"moon", "shape":"sphere", "name":"Спутник", "color":"#FFAE6B",
+      "values":{"x":1.48, "y":0.93, "z":0.5, "size":0.36, "glow":0.2}
+    },
+    {
+      "id":"base", "shape":"cylinder", "name":"Основание", "color":"#47587A",
+      "values":{"y":-1.8,"size":2.6,"height":0.12,"glow":0.02}
+    },
+    {
+      "id":"trim", "shape":"ring", "name":"Подсветка", "color":"#51EADC",
+      "values":{"y":-1.61,"size":2.25,"height":0.45,"glow":0.45},
+      "links":{"glow":{"source":"cpu.load", "low":0, "high":100, "from":0.15, "to":0.85}}
+    },
+    {
+      "id":"platform", "shape":"cylinder", "name":"Платформа", "color":"#151F3C",
+      "values":{"y":-1.61,"size":1.94,"height":0.075,"glow":0.1}
+    }
+  ]
+}

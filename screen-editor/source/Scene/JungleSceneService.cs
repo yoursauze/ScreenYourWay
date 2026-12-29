@@ -43,6 +43,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
             if (started || stopping)
                 return;
             var worker = new Thread(RenderLoop) { IsBackground = true, Name = "Jungle OpenGL" };
+            worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
             started = true;
         }
@@ -116,6 +117,7 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
         try
         {
             using var renderer = new LiveSceneRenderer(Path.Combine(AppContext.BaseDirectory, "assets", "live-scenes"));
+            using var background = new CustomBackground();
             using var weatherProvider = new JungleWeatherProvider();
             using var pacer = new FramePacer();
             using var music = new StudioMusic(controller.IsDemo);
@@ -213,9 +215,26 @@ internal sealed partial class JungleSceneService(Func<SceneOptions> settings, Fu
                     : PreviewIncident(options.Effect, seconds - effectStartedAt);
                 var (heat, cold, neutral, hot) = JungleSceneTuning.Thermal(temperature);
                 var waves = new JungleWaveLevels(options.Direct, options.Reflected, options.CrossSea, options.Chop).Normalize();
-                StudioLayers.Apply(renderer, layout);
-                renderer.Render("jungle", (float)seconds, heat, cold, neutral, hot, 1, activity, pixels, waves,
-                    incident, weather.Frame, fill);
+                var selection = Custom;
+                bool rendered;
+                try { rendered = background.TryRender(selection, seconds, pixels); }
+                catch (Exception ex) when (selection != null && ex is InvalidOperationException or ArgumentException or IOException)
+                {
+                    Debug.WriteLine(ex);
+                    background.Dispose();
+                    RejectCustom(selection);
+                    continue;
+                }
+                if (rendered)
+                {
+                    provisional = false;
+                }
+                else
+                {
+                    StudioLayers.Apply(renderer, layout);
+                    renderer.Render("jungle", (float)seconds, heat, cold, neutral, hot, 1, activity, pixels, waves,
+                        incident, weather.Frame, fill);
+                }
                 PublishFrame(pixels, reading, weather.Readout, provisional, layout, music, game, selected, options, epoch);
                 string summary = $"CPU · {reading.Source}    |    {weather.Status}";
                 if (!summary.Equals(Status, StringComparison.Ordinal))

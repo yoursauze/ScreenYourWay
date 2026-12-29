@@ -12,10 +12,11 @@
     <SelfContained>true</SelfContained>
     <RuntimeFrameworkVersion Condition="'$(SelfContained)'=='true'">10.0.16</RuntimeFrameworkVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.1.1</Version>
+    <Version>0.2.0-preview.1</Version>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <AssemblyName>ScreenEditor</AssemblyName>
+    <StartupObject>JungleScreen.Program</StartupObject>
     <RootNamespace>JungleScreen</RootNamespace>
     <ApplicationIcon>Display.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -23,6 +24,11 @@
     <DefineConstants Condition="'$(StudioCheck)'=='true'">$(DefineConstants);STUDIO_CHECK</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../scene-studio/*.cs" Link="Studio3D/%(Filename)%(Extension)" />
+    <Page Include="../scene-studio/StudioWindow.xaml" Link="StudioWindow.xaml"/>
+    <Content Include="../scene-studio/*.screenscene" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="../../docs/SCENE-STUDIO.md;../../docs/SCENE-CONTRACT.md" Link="docs/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Compile Include="../qa/SceneStudio/Checks.cs" Condition="'$(StudioCheck)'=='true'"/>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <PackageReference Include="Raylib-cs" Version="8.1.0" />
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />

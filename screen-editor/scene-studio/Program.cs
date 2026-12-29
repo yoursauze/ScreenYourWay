@@ -1,0 +1,71 @@
+using System.IO;
+using System.Globalization;
+using System.Text.Json;
+using System.Windows;
+
+namespace JungleScreen.Scenes;
+
+internal static class Program
+{
+    internal static string Tide => Path.Combine(AppContext.BaseDirectory, "Tide.screenscene");
+    internal static string Example => Path.Combine(AppContext.BaseDirectory, "Orbit.screenscene");
+
+    internal static Dictionary<string, Dictionary<string, double>> Evaluate(Scene scene, string[] arguments)
+    {
+        Dictionary<string, double?> sample = new();
+        foreach (var argument in arguments)
+        {
+            var pair = argument.Split('=');
+            if (pair.Length != 2 || !Catalog.Signals.TryGetValue(pair[0], out var signal)
+                || !double.TryParse(pair[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                || !double.IsFinite(value) || value < signal.Min || value > signal.Max || !sample.TryAdd(pair[0], value))
+                throw new ArgumentException("Ожидается уникальный сигнал из каталога, например cpu.load=50");
+        }
+        return scene.Objects.ToDictionary(p => p.Id, p => Catalog.Properties.Keys.ToDictionary(
+            key => key, key => p.Evaluate(key, sample)));
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try
+        {
+            switch (args)
+            {
+                case ["--catalog"]:
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        Catalog.Version, Catalog.Limit, Catalog.Shapes, Catalog.Properties, Catalog.Signals, world = World.Ranges,
+                        import = new { shape = "mesh", format = "GLB", vertices = 40000, triangles = 40000 }
+                    }, Scene.Json));
+                    return 0;
+                case ["--validate", var file]:
+                    var scene = Scene.Read(file);
+                    Console.WriteLine($"OK v{scene.Version}, objects={scene.Objects.Count}");
+                    return 0;
+                case ["--import-glb", var model, var output]:
+                    var part = new Part("mesh-1", "mesh", "Модель", "#78AFFF") { Geometry = Glb.Read(model) };
+                    new Scene(Catalog.Version, [part]).Save(output, overwrite: false);
+                    return 0;
+                case ["--evaluate", var path, .. var inputs]:
+                    Console.WriteLine(JsonSerializer.Serialize(Evaluate(Scene.Read(path), inputs), Scene.Json));
+                    return 0;
+#if STUDIO_CHECK
+                case ["--qa", var dir]:
+                    Checks.Run(dir);
+                    return 0;
+#endif
+                case []:
+                    return new Application().Run(new StudioWindow(Scene.Read(Example)));
+                default:
+                    throw new ArgumentException("SceneStudio [--catalog | --import-glb model.glb out.screenscene | --validate file.screenscene | --evaluate file.screenscene [cpu.load=50 ...]]");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex);
+            if (args.Length == 0) MessageBox.Show(ex.Message, "SceneStudio");
+            return 1;
+        }
+    }
+}
